@@ -97,6 +97,10 @@ func normalizedName(_ input: String) -> String? {
   return name.isEmpty ? nil : name
 }
 
+func resumedProfileIDs(_ values: [String]) -> Set<UUID> {
+  Set(values.compactMap { UUID(uuidString: $0) })
+}
+
 struct Probe {
   let ip: String
   let socket: String?

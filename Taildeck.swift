@@ -1,5 +1,6 @@
 import SwiftUI
 import SystemConfiguration
+import ServiceManagement
 
 typealias ViewState<T> = SwiftUI.State<T>
 
@@ -74,12 +75,17 @@ final class Deck: ObservableObject {
   {
     didSet {
       UserDefaults.standard.set(try? JSONEncoder().encode(profiles), forKey: "profiles")
+      resumeProfiles.formIntersection(Set(profiles.map(\.id)))
+      saveResumeProfiles()
       sync()
     }
   }
+  var resumeProfiles =
+    resumedProfileIDs(UserDefaults.standard.stringArray(forKey: "resumeProfiles") ?? [])
   @Published var sessions: [UUID: Session] = [:]
   @Published var ready = false
   @Published var error = ""
+  @Published var loginItemEnabled = SMAppService.mainApp.status == .enabled
   @Published var primary: Primary?
   @Published var changing = false
   @Published var checked = false
@@ -107,6 +113,7 @@ final class Deck: ObservableObject {
       let result = Primary.signedIn()
       DispatchQueue.main.async {
         guard token == self.request else { return }
+        let firstCheck = !self.checked
         self.checking = false
         self.changing = false
         self.checked = true
@@ -115,6 +122,11 @@ final class Deck: ObservableObject {
           for profile in self.profiles
           where self.saved[profile.id] == suffix && self.sessions[profile.id] != nil {
             self.toggle(profile, false)
+          }
+        }
+        if firstCheck {
+          for profile in self.extras where self.resumeProfiles.contains(profile.id) {
+            self.toggle(profile, true)
           }
         }
         if let desired, result?.connected != desired {
@@ -159,17 +171,12 @@ final class Deck: ObservableObject {
     signal(SIGPIPE, SIG_IGN)
     for p in profiles { saved[p.id] = savedSuffix(p.id) }
     checkNative()
-    if CommandLine.arguments.contains("--resume") {
-      for profile in extras where CommandLine.arguments.contains(profile.id.uuidString) {
-        toggle(profile, true)
-      }
-    }
     timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
       self?.refresh()
     }
     NotificationCenter.default.addObserver(
       forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-    ) { [weak self] _ in self?.stopAll() }
+    ) { [weak self] _ in self?.stopAll(preserveResume: true) }
   }
   func sync() {
     var map: [String: Destination] = [:]
@@ -188,6 +195,32 @@ final class Deck: ObservableObject {
     encoder.outputFormatting = .sortedKeys
     tunnel.apply(map.isEmpty ? nil : try? encoder.encode(map))
   }
+  func saveResumeProfiles() {
+    UserDefaults.standard.set(resumeProfiles.map(\.uuidString).sorted(), forKey: "resumeProfiles")
+  }
+  func setLoginItem(_ enabled: Bool) {
+    do {
+      if enabled {
+        try SMAppService.mainApp.register()
+      } else {
+        try SMAppService.mainApp.unregister()
+      }
+      let status = SMAppService.mainApp.status
+      loginItemEnabled = status == .enabled
+      if status == .requiresApproval {
+        error = "Allow TailDeck in System Settings > General > Login Items."
+      } else if status == .enabled {
+        error = ""
+      } else if enabled {
+        error = "TailDeck could not be added to Login Items."
+      } else {
+        error = ""
+      }
+    } catch {
+      loginItemEnabled = SMAppService.mainApp.status == .enabled
+      self.error = "Unable to update Login Item: " + error.localizedDescription
+    }
+  }
   func add(server: String = "", customName: String = "") {
     let profile = Profile(
       name: nextAlias(profiles.map(\.name)), server: server, customName: normalizedName(customName))
@@ -197,6 +230,8 @@ final class Deck: ObservableObject {
   }
   func toggle(_ profile: Profile, _ on: Bool) {
     if !on {
+      resumeProfiles.remove(profile.id)
+      saveResumeProfiles()
       sessions.removeValue(forKey: profile.id)?.stop()
       sync()
       return
@@ -204,6 +239,8 @@ final class Deck: ObservableObject {
     guard extras.contains(where: { $0.id == profile.id }), sessions[profile.id] == nil else {
       return
     }
+    resumeProfiles.insert(profile.id)
+    saveResumeProfiles()
     do {
       var port = Int.random(in: 20000...55000)
       while sessions.values.contains(where: { $0.port == port }) {
@@ -222,7 +259,11 @@ final class Deck: ObservableObject {
       }
     } catch { self.error = error.localizedDescription }
   }
-  func stopAll() {
+  func stopAll(preserveResume: Bool = false) {
+    if !preserveResume {
+      resumeProfiles.removeAll()
+      saveResumeProfiles()
+    }
     sessions.values.forEach { $0.stop() }
     sessions.removeAll()
     tunnel.apply(nil)
@@ -668,8 +709,12 @@ struct Panel: View {
           }.font(.system(size: 14, weight: .medium)).buttonStyle(.plain).background(
             .quaternary, in: RoundedRectangle(cornerRadius: 8))
           Spacer()
+          Toggle(
+            "Open at Login", isOn: Binding(
+              get: { deck.loginItemEnabled }, set: { deck.setLoginItem($0) })
+          ).toggleStyle(.switch)
           Button("Quit") {
-            deck.stopAll()
+            deck.stopAll(preserveResume: true)
             NSApp.terminate(nil)
           }.keyboardShortcut("q")
         }
