@@ -23,7 +23,7 @@ const socket = "/var/run/local.taildeck.helper.sock"
 
 func allowed(name string, extra []string) bool {
 	labels := strings.Split(name, ".")
-	if len(labels) < 3 {
+	if len(labels) < 2 {
 		return false
 	}
 	suffix := strings.Join(labels[1:], ".")
@@ -41,7 +41,7 @@ func authorized(c *net.UnixConn, uid uint32) bool {
 	})
 	return err == nil && ok
 }
-func service(c *net.UnixConn, extra []string) error {
+func service(c *net.UnixConn, uid uint32, extra []string) error {
 	scan := bufio.NewScanner(c)
 	scan.Buffer(nil, 512*1024)
 	var device tun.Device
@@ -60,8 +60,13 @@ func service(c *net.UnixConn, extra []string) error {
 		if json.Unmarshal(scan.Bytes(), &names) != nil || len(names) == 0 || len(names) > 4096 {
 			return errors.New("invalid DNS request")
 		}
+		approved, err := approvals(approvalPath(uid))
+		if err != nil {
+			return err
+		}
+		approved = append(approved, extra...)
 		for _, n := range names {
-			if !allowed(n, extra) {
+			if !allowed(n, approved) {
 				return errors.New("DNS suffix is not approved for this installation")
 			}
 		}
@@ -107,6 +112,12 @@ func main() {
 	if os.Getuid() != 0 || len(os.Args) < 2 {
 		log.Fatal("expected launchd service with owner UID")
 	}
+	if strings.HasPrefix(os.Args[1], "--") {
+		if err := manageApproval(os.Args[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	uid, e := strconv.ParseUint(os.Args[1], 10, 32)
 	if e != nil || uid < 500 {
 		log.Fatal("invalid UID")
@@ -131,7 +142,7 @@ func main() {
 			log.Fatal(e)
 		}
 		if authorized(c, uint32(uid)) {
-			if err := service(c, os.Args[2:]); err != nil {
+			if err := service(c, uint32(uid), os.Args[2:]); err != nil {
 				log.Print(err)
 				c.SetWriteDeadline(time.Now().Add(time.Second))
 				fmt.Fprintf(c, "!%s\n", err)

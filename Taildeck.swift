@@ -7,6 +7,7 @@ struct Profile: Codable, Identifiable {
   var id = UUID()
   var name: String
   var server: String
+  var trustedSuffix: String?
   var displayName: String?
   var customName: String?
   var title: String { customName ?? displayName ?? name }
@@ -43,6 +44,7 @@ final class Session {
   var message = "Starting…"
   var url: URL?
   var peers: [String: String] = [:]
+  var pendingSuffix: String?
   var polling = false
   var openLogin = false
   init(_ profile: Profile, port: Int) throws {
@@ -118,6 +120,31 @@ final class Deck: ObservableObject {
         if let desired, result?.connected != desired {
           self.error = "Check the connection in Tailscale."
         }
+      }
+    }
+  }
+  @Published var approving = false
+  private let legacyDomains = DNSTrust.legacy()
+  func trust(_ profile: Profile, domain: String) {
+    guard !approving, let session = sessions[profile.id], session.pendingSuffix == domain else {
+      return
+    }
+    approving = true
+    error = ""
+    DispatchQueue.global().async {
+      let approved = DNSTrust.approve(domain)
+      DispatchQueue.main.async {
+        self.approving = false
+        guard self.sessions[profile.id] === session, session.pendingSuffix == domain,
+          let i = self.profiles.firstIndex(where: { $0.id == profile.id })
+        else { return }
+        guard approved else {
+          self.error =
+            "DNS approval cancelled or unavailable. Check the suffix and installed helper."
+          return
+        }
+        self.profiles[i].trustedSuffix = domain
+        self.refresh(only: profile.id)
       }
     }
   }
@@ -246,6 +273,7 @@ final class Deck: ObservableObject {
               $0.scheme == "https" ? $0 : nil
             }
           }
+          s.pendingSuffix = nil
           s.message = connectionLabel(status.BackendState)
           if s.login == nil {
             var args = [
@@ -300,13 +328,30 @@ final class Deck: ObservableObject {
               self.profiles[index].displayName = title
             }
             s.openLogin = false
-            s.message = "Connected"
             s.peers = [:]
+            guard let domain = DNSTrust.suffix(status.CurrentTailnet?.MagicDNSSuffix) else {
+              s.message = "No valid MagicDNS suffix"
+              self.sync()
+              return
+            }
+            let approved = self.profiles.first(where: { $0.id == profile.id })?.trustedSuffix
+            guard
+              DNSTrust.permits(
+                domain, profile: approved, installed: DNSTrust.installed(),
+                legacy: self.legacyDomains)
+            else {
+              s.pendingSuffix = domain
+              s.message = "DNS approval required"
+              self.sync()
+              return
+            }
+            s.message = "Connected"
             for peer in status.Peer?.values ?? [:].values {
-              if let name = magicName(peer.DNSName, suffix: status.CurrentTailnet?.MagicDNSSuffix),
+              if let name = magicName(peer.DNSName, suffix: domain),
+                name.split(separator: ".", maxSplits: 1).last == Substring(domain),
                 let ip = peer.TailscaleIPs?.first(where: { $0.contains(".") })
               {
-                s.peers[String(name).lowercased()] = ip
+                s.peers[name] = ip
               }
             }
           } else if s.url != nil {
@@ -425,6 +470,7 @@ struct Panel: View {
   @ViewState var customName = ""
   @ViewState var expanded: UUID?
   @ViewState var selected: Endpoint?
+  @ViewState var review: UUID?
   @ViewState var remove: Profile?
   var server: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
   @ViewState var showPrimary = false
@@ -534,7 +580,27 @@ struct Panel: View {
           horizontal: false, vertical: true)
         Button("Retry routing") { deck.tunnel.retry() }
       }
-      if let pending = remove {
+      if let review, let p = deck.extras.first(where: { $0.id == review }),
+        let domain = deck.sessions[review]?.pendingSuffix
+      {
+        Text("Trust DNS for \(p.title)?").font(.headline)
+        Text(verbatim: p.server.isEmpty ? "Tailscale" : p.server).font(.callout).foregroundStyle(
+          .secondary)
+        Text(verbatim: domain).font(.body.monospaced()).textSelection(.enabled).fixedSize(
+          horizontal: false, vertical: true)
+        Text(
+          "This network can redirect matching device names on this Mac. Only trust a domain you recognize. First approval may require a Mac administrator."
+        ).font(.callout).fixedSize(horizontal: false, vertical: true)
+        HStack {
+          Button("Disconnect") {
+            deck.toggle(p, false)
+            self.review = nil
+          }
+          Spacer()
+          Button("Cancel") { self.review = nil }
+          Button("Trust") { deck.trust(p, domain: domain) }
+        }.disabled(deck.approving)
+      } else if let pending = remove {
         Text("Delete \(pending.title) from TailDeck?").font(.headline)
         Text(
           "This disconnects the profile. Its local sign-in files and remote device registration remain."
@@ -573,7 +639,11 @@ struct Panel: View {
           ProgressView().controlSize(.small)
         }
       }
-      if !adding && remove == nil {
+      if !adding && remove == nil
+        && !deck.extras.contains(where: {
+          $0.id == review && deck.sessions[$0.id]?.pendingSuffix != nil
+        })
+      {
         if deck.hasRows { Divider() }
         HStack {
           HStack(spacing: 0) {
@@ -627,7 +697,9 @@ struct Panel: View {
           Spacer()
         }.contentShape(Rectangle())
       }.buttonStyle(.plain)
-      if let url = s?.url {
+      if s?.pendingSuffix != nil {
+        Button("Review DNS") { review = p.id }
+      } else if let url = s?.url {
         Button("Sign in") { NSWorkspace.shared.open(url) }
       } else if s?.openLogin == true {
         ProgressView().controlSize(.small)

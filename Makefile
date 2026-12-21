@@ -4,9 +4,10 @@ build:
 	./build.sh
 
 test: build
+	python3 scripts/test-notices.py
 	go vet ./...
 	go test -race ./...
-	swiftc Primary.swift PrimaryTests.swift -o build/test-primary
+	swiftc Primary.swift DNSTrust.swift PrimaryTests.swift -o build/test-primary
 	build/test-primary
 	./smoke.sh
 	./packaging/test.sh

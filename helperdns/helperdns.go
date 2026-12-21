@@ -133,7 +133,7 @@ func normalize(names []string) ([]string, error) {
 	seen := map[string]bool{}
 	for _, n := range names {
 		n = strings.ToLower(strings.TrimSuffix(n, "."))
-		if !validFQDN(n) {
+		if !ValidFQDN(n) {
 			return nil, fmt.Errorf("helperdns: invalid name %q", n)
 		}
 		if !seen[n] {
@@ -144,7 +144,7 @@ func normalize(names []string) ([]string, error) {
 	return out, nil
 }
 
-func validFQDN(n string) bool {
+func ValidFQDN(n string) bool {
 	if len(n) == 0 || len(n) > 253 || !strings.Contains(n, ".") {
 		return false
 	}

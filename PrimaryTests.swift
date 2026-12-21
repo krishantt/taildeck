@@ -12,6 +12,21 @@ import Foundation
     precondition(
       !validControlURL("https://") && !validControlURL("http://example.org")
         && !validControlURL("https://user:pass@example.org"))
+    precondition(DNSTrust.suffix("Corp.Example.NET.") == "corp.example.net")
+    for invalid in ["", ".", "a..b", "*.example.org", "a.b..", "a.b;id", "localhost"] {
+      precondition(DNSTrust.suffix(invalid) == nil)
+    }
+    precondition(DNSTrust.suffix("lan") == "lan")
+    let zone = "vpn.example.com"
+    precondition(DNSTrust.builtIn("home.ts.net") && DNSTrust.builtIn("home.internal"))
+    precondition(
+      !DNSTrust.builtIn("home.ts.net.evil.org") && !DNSTrust.builtIn("home.internal.evil"))
+    precondition(!DNSTrust.permits(zone, profile: nil, installed: [zone], legacy: []))
+    precondition(!DNSTrust.permits(zone, profile: zone, installed: [], legacy: []))
+    precondition(
+      !DNSTrust.permits(zone, profile: "other.example.com", installed: [zone], legacy: []))
+    precondition(DNSTrust.permits(zone, profile: zone, installed: [zone], legacy: []))
+    precondition(DNSTrust.permits(zone, profile: nil, installed: [], legacy: [zone]))
     let fixture =
       #"{"BackendState":"Running","CurrentTailnet":{"Name":"home","MagicDNSEnabled":true},"Peer":{"1":{"DNSName":"nas.home.ts.net.","TailscaleIPs":["100.64.0.1"]}}}"#
     func decode(_ text: String) throws -> Primary {
