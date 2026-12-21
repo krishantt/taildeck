@@ -88,10 +88,15 @@ final class Deck: ObservableObject {
   var suffix: String? { primary?.CurrentTailnet?.MagicDNSSuffix }
   var hasRows: Bool { primary != nil || !extras.isEmpty }
   var allOn: Bool {
-    hasRows && (primary == nil || online) && extras.allSatisfy { sessions[$0.id] != nil }
+    hasRows && (primary == nil || online)
+      && extras.filter { !matchesPrimary($0) }.allSatisfy { sessions[$0.id] != nil }
   }
   var saved: [UUID: String] = [:]
-  var extras: [Profile] { profiles.filter { saved[$0.id] == nil || saved[$0.id] != suffix } }
+  var extras: [Profile] { profiles }
+  func matchesPrimary(_ profile: Profile) -> Bool {
+    guard let suffix else { return false }
+    return saved[profile.id] == suffix
+  }
   var online: Bool { primary?.connected == true }
   func checkNative(_ desired: Bool? = nil) {
     guard !changing else { return }
@@ -201,7 +206,9 @@ final class Deck: ObservableObject {
       sync()
       return
     }
-    guard extras.contains(where: { $0.id == profile.id }), sessions[profile.id] == nil else {
+    guard extras.contains(where: { $0.id == profile.id }), !matchesPrimary(profile),
+      sessions[profile.id] == nil
+    else {
       return
     }
     do {
@@ -565,7 +572,13 @@ struct Panel: View {
               get: { deck.allOn },
               set: { on in
                 if deck.primary != nil { deck.checkNative(on) }
-                if on { deck.extras.forEach { deck.toggle($0, true) } } else { deck.stopAll() }
+                if on {
+                  deck.extras.filter { !deck.matchesPrimary($0) }.forEach {
+                    deck.toggle($0, true)
+                  }
+                } else {
+                  deck.stopAll()
+                }
               })
           ).toggleStyle(.switch).disabled(!deck.checked || deck.changing)
         }
@@ -690,7 +703,9 @@ struct Panel: View {
           VStack(alignment: .leading) {
             Text(p.title).font(.body.weight(.medium)).lineLimit(1)
             Text(
-              s?.message == "Connected" && !deck.ready ? "Starting routing" : s?.message ?? "Off"
+              deck.matchesPrimary(p)
+                ? "Same as Primary"
+                : s?.message == "Connected" && !deck.ready ? "Starting routing" : s?.message ?? "Off"
             )
             .font(.callout).foregroundStyle(.secondary)
           }
@@ -713,7 +728,7 @@ struct Panel: View {
       }.buttonStyle(.plain).foregroundStyle(.secondary).help("Delete tailnet").accessibilityLabel(
         "Delete tailnet")
       Toggle(p.title, isOn: Binding(get: { s != nil }, set: { deck.toggle(p, $0) })).labelsHidden()
-        .toggleStyle(.switch)
+        .toggleStyle(.switch).disabled(deck.matchesPrimary(p))
     }
     if expanded == p.id {
       VStack(alignment: .leading, spacing: 8) {
