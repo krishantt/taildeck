@@ -22,7 +22,9 @@ This early release is ad hoc signed. The installer is unsigned and the release i
 ### Homebrew
 
 ```sh
+# On older Homebrew versions without brew trust, skip the trust command.
 brew tap krishantt/tap
+brew trust --cask krishantt/tap/taildeck
 brew install --cask krishantt/tap/taildeck
 open -a TailDeck
 ```
