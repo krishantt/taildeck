@@ -1,0 +1,61 @@
+import Foundation
+
+@main struct PrimaryTests {
+  static func main() throws {
+    for state in ["NoState", "Starting", ""] { precondition(connectionLabel(state) == "Starting…") }
+    precondition(connectionLabel("Running") == "Connected")
+    precondition(connectionLabel("UnknownState") == "Checking connection…")
+    precondition(normalizedName("  Work VPN  ") == "Work VPN")
+    precondition(normalizedName("   ") == nil)
+    precondition(nextAlias(["tailnet-1", "tailnet-3"]) == "tailnet-2")
+    precondition(validControlURL("https://headscale.example.com:8443"))
+    precondition(
+      !validControlURL("https://") && !validControlURL("http://example.org")
+        && !validControlURL("https://user:pass@example.org"))
+    let fixture =
+      #"{"BackendState":"Running","CurrentTailnet":{"Name":"home","MagicDNSEnabled":true},"Peer":{"1":{"DNSName":"nas.home.ts.net.","TailscaleIPs":["100.64.0.1"]}}}"#
+    func decode(_ text: String) throws -> Primary {
+      try JSONDecoder().decode(Primary.self, from: Data(text.utf8))
+    }
+    let p = try decode(fixture)
+    precondition(magicName("NAS.Home.TS.NET.", suffix: "home.ts.net") == "nas.home.ts.net")
+    precondition(magicName("evilhome.ts.net", suffix: "home.ts.net") == nil)
+    precondition(magicName("nas", suffix: nil) == nil)
+    precondition(p.peerIP("nas.home.ts.net") == "100.64.0.1")
+    let test = Probe(ip: "100.64.0.1", socket: "/test/sock")
+    precondition(test.args.first == "--socket=/test/sock" && test.args.last == test.ip)
+    precondition(Probe(ip: test.ip, socket: nil).args.first == "ping")
+    let relay = "pong from nas (100.64.0.1) via DERP(sin) in 201ms"
+    precondition(Probe.summary(relay) == "Relay · 201ms")
+    precondition(
+      Probe.summary(relay + "\npong from nas (100.64.0.1) via 192.0.2.1:1234 in 3ms")
+        == "Direct · 3ms")
+    precondition(Probe.summary("timeout waiting for pong") == "No reply")
+    precondition(
+      p.addresses == ["nas.home.ts.net"] && p.command(true) == nil && p.command(false) == ["down"])
+    let off = try decode(fixture.replacingOccurrences(of: "Running", with: "Stopped"))
+    precondition(p.hasAccount && off.hasAccount)
+    let signedOut = try decode(fixture.replacingOccurrences(of: "Running", with: "NeedsLogin"))
+    precondition(!signedOut.hasAccount)
+    let empty = try decode(#"{"BackendState":"Stopped"}"#)
+    precondition(!empty.hasAccount)
+    precondition(
+      Primary.signedIn(at: URL(fileURLWithPath: "/missing/Tailscale.app/Contents/MacOS/Tailscale"))
+        == nil)
+    precondition(off.addresses.isEmpty && off.command(true) == ["up"])
+    let ip = try decode(fixture.replacingOccurrences(of: "true", with: "false"))
+    precondition(ip.addresses == ["100.64.0.1"])
+    if CommandLine.arguments.contains("--live") {
+      let native = try JSONDecoder().decode(Primary.self, from: Primary.run())
+      print(native.BackendState, native.addresses.count, "native peers")
+      struct Existing: Decodable { let id: UUID }
+      let data =
+        UserDefaults(suiteName: "local.taildeck.app")?.data(forKey: "profiles") ?? Data("[]".utf8)
+      let profiles = try JSONDecoder().decode([Existing].self, from: data)
+      let matches = profiles.compactMap { savedSuffix($0.id) }.filter {
+        $0 == native.CurrentTailnet?.MagicDNSSuffix
+      }
+      print(matches.count, "matching profiles out of", profiles.count)
+    }
+  }
+}

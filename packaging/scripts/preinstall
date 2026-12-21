@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+[[ ${3:-/} == / ]] || { echo "TailDeck installs only on the startup volume" >&2; exit 1; }
+label=local.taildeck.helper
+for p in /Applications/TailDeck.app /Library/PrivilegedHelperTools/$label \
+  /Library/PrivilegedHelperTools/local.taildeck.uninstall /Library/LaunchDaemons/$label.plist; do
+  [[ ! -L $p ]] || { echo "refusing to install over symlink $p" >&2; exit 1; }
+done
+launchctl bootout system/$label 2>/dev/null || true

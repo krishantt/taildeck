@@ -1,0 +1,41 @@
+#!/bin/bash
+# Mirrors install-helper.sh; keeps the extra approved suffixes from the existing daemon plist.
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+[[ ${3:-/} == / ]] || exit 1
+label=local.taildeck.helper
+tool=/Library/PrivilegedHelperTools/$label
+plist=/Library/LaunchDaemons/$label.plist
+domain_re='^[a-z0-9-]+(\.[a-z0-9-]+)+$'
+
+olduid='' suffixes=()
+if [[ -f $plist && ! -L $plist ]]; then
+  olduid=$(plutil -extract ProgramArguments.1 raw "$plist" 2>/dev/null || true)
+  i=2
+  while arg=$(plutil -extract "ProgramArguments.$i" raw "$plist" 2>/dev/null); do
+    if [[ $arg =~ $domain_re ]]; then suffixes+=("$arg"); else echo "dropping invalid suffix: $arg" >&2; fi
+    i=$((i + 1))
+  done
+fi
+
+uid=$(stat -f %u /dev/console)
+# At the login window or via remote `installer`, the console is root: keep the previous user.
+if ! [[ $uid =~ ^[0-9]+$ && $uid -ge 500 ]]; then uid=$olduid; fi
+[[ $uid =~ ^[0-9]+$ && $uid -ge 500 ]] || { echo "no console user; log in and reinstall" >&2; exit 1; }
+
+chown root:wheel "$tool" /Library/PrivilegedHelperTools/local.taildeck.uninstall
+chmod 755 "$tool" /Library/PrivilegedHelperTools/local.taildeck.uninstall
+codesign --verify --strict "$tool"
+
+tmp=$(mktemp /Library/LaunchDaemons/.taildeck.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+{
+  echo '<plist version="1.0"><dict><key>Label</key><string>local.taildeck.helper</string>'
+  echo '<key>ProgramArguments</key><array>'
+  printf '<string>%s</string>\n' "$tool" "$uid" ${suffixes[@]+"${suffixes[@]}"}
+  echo '</array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>'
+} >"$tmp"
+plutil -lint "$tmp"
+launchctl bootout system/$label 2>/dev/null || true
+install -o root -g wheel -m 644 "$tmp" "$plist"
+launchctl bootstrap system "$plist"

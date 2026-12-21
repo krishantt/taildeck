@@ -1,0 +1,171 @@
+import Foundation
+
+struct Primary: Decodable {
+  struct Network: Decodable {
+    let Name: String
+    let MagicDNSEnabled: Bool?
+    let MagicDNSSuffix: String?
+  }
+  struct Device: Decodable {
+    let DNSName: String?
+    let TailscaleIPs: [String]?
+  }
+  let BackendState: String
+  let CurrentTailnet: Network?
+  let Peer: [String: Device]?
+  static let executable = URL(
+    fileURLWithPath: "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+  static func signedIn(at path: URL = executable) -> Primary? {
+    guard FileManager.default.isExecutableFile(atPath: path.path),
+      let state = try? JSONDecoder().decode(Primary.self, from: run(executableURL: path)),
+      state.hasAccount
+    else { return nil }
+    return state
+  }
+  var hasAccount: Bool {
+    CurrentTailnet != nil && ["Running", "Stopped", "Starting"].contains(BackendState)
+  }
+  var connected: Bool { BackendState == "Running" }
+  var addresses: [String] {
+    guard connected, let Peer else { return [] }
+    return Peer.values.compactMap { device in
+      if CurrentTailnet?.MagicDNSEnabled == true, let dns = device.DNSName, !dns.isEmpty {
+        return dns.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+      }
+      return device.TailscaleIPs?.first
+    }.sorted()
+  }
+  func command(_ on: Bool) -> [String]? {
+    if on && BackendState == "Stopped" { return ["up"] }
+    if !on && connected { return ["down"] }
+    return nil
+  }
+  static func run(_ args: [String] = ["status", "--json"], executableURL: URL = executable) throws
+    -> Data
+  {
+    let p = Process()
+    let pipe = Pipe()
+    p.executableURL = executableURL
+    p.arguments = args
+    p.environment = ProcessInfo.processInfo.environment.merging(["TAILSCALE_BE_CLI": "1"]) {
+      _, new in new
+    }
+    p.standardOutput = pipe
+    p.standardError = FileHandle.nullDevice
+    try p.run()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 10) { if p.isRunning { p.terminate() } }
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    if p.terminationStatus != 0 && data.isEmpty { throw CocoaError(.executableRuntimeMismatch) }
+    return data
+  }
+}
+
+// Read only the current profile's network metadata for pre-native installations.
+func savedSuffix(_ id: UUID) -> String? {
+  struct Saved: Decodable {
+    struct Network: Decodable { let MagicDNSName: String? }
+    let Key: String
+    let NetworkProfile: Network?
+  }
+  let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+    ".taildeck/" + id.uuidString + "/tailscaled.state")
+  let decoder = JSONDecoder()
+  guard let data = try? Data(contentsOf: path),
+    let state = try? decoder.decode([String: Data].self, from: data),
+    let key = state["_current-profile"], let list = state["_profiles"],
+    let profiles = try? decoder.decode([String: Saved].self, from: list)
+  else { return nil }
+  return profiles.values.first { $0.Key == String(decoding: key, as: UTF8.self) }?.NetworkProfile?
+    .MagicDNSName
+}
+
+func nextAlias(_ existing: [String]) -> String {
+  var n = 1
+  while existing.contains("tailnet-\(n)") { n += 1 }
+  return "tailnet-\(n)"
+}
+
+func validControlURL(_ text: String) -> Bool {
+  guard let url = URL(string: text), url.scheme == "https", let host = url.host, !host.isEmpty
+  else { return false }
+  return url.user == nil && url.password == nil && url.query == nil && url.fragment == nil
+}
+
+func normalizedName(_ input: String) -> String? {
+  let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+  return name.isEmpty ? nil : name
+}
+
+struct Probe {
+  let ip: String
+  let socket: String?
+  var args: [String] {
+    (socket.map { ["--socket=" + $0] } ?? []) + ["ping", "--c=2", "--timeout=2s", ip]
+  }
+  static func summary(_ output: String) -> String {
+    guard let line = output.split(separator: "\n").last(where: { $0.hasPrefix("pong from ") }),
+      let via = line.range(of: " via "), let latency = line.range(of: " in ", options: .backwards),
+      via.upperBound <= latency.lowerBound
+    else { return "No reply" }
+    let route = line[via.upperBound..<latency.lowerBound]
+    let path =
+      route.contains("DERP") ? "Relay" : route.contains("peer-relay") ? "Peer relay" : "Direct"
+    return path + " · " + line[latency.upperBound...]
+  }
+  func run() -> String {
+    do {
+      let executable =
+        socket == nil
+        ? URL(fileURLWithPath: "/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+        : Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("tailscale")
+      let p = Process()
+      let pipe = Pipe()
+      p.executableURL = executable
+      p.arguments = args
+      p.standardOutput = pipe
+      p.standardError = FileHandle.nullDevice
+      try p.run()
+      DispatchQueue.global().asyncAfter(deadline: .now() + 7) { if p.isRunning { p.terminate() } }
+      let data = pipe.fileHandleForReading.readDataToEndOfFile()
+      p.waitUntilExit()
+      return Self.summary(String(decoding: data, as: UTF8.self))
+    } catch { return "Couldn’t run test" }
+  }
+}
+extension Primary {
+  func peerIP(_ address: String) -> String? {
+    Peer?.values.first { peer in
+      peer.DNSName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == address
+        || peer.TailscaleIPs?.first == address
+    }?.TailscaleIPs?.first
+  }
+}
+
+func magicName(_ raw: String, suffix: String?) -> String? {
+  let name = raw.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+  let labels = name.components(separatedBy: ".")
+  guard labels.count >= 2, name.utf8.count <= 253,
+    labels.allSatisfy({
+      $0.range(of: "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", options: .regularExpression) != nil
+    })
+  else { return nil }
+  if let suffix, !suffix.isEmpty,
+    !name.hasSuffix(
+      "." + suffix.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")))
+  {
+    return nil
+  }
+  return name
+}
+
+func connectionLabel(_ state: String) -> String {
+  switch state {
+  case "NoState", "Starting", "": return "Starting…"
+  case "Running": return "Connected"
+  case "NeedsLogin": return "Preparing sign-in…"
+  case "NeedsMachineAuth": return "Awaiting device approval"
+  case "Stopped": return "Off"
+  default: return "Checking connection…"
+  }
+}

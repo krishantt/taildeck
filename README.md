@@ -1,0 +1,95 @@
+<p align="center"><img src="assets/TailDeck.png" width="116" alt="TailDeck"></p>
+
+<h1 align="center">TailDeck</h1>
+
+<p align="center">Connect to multiple Tailscale and Headscale networks from the macOS menu bar.</p>
+
+<p align="center"><a href="https://github.com/krishantt/taildeck/releases/latest">Download</a> · <a href="#install">Install</a> · <a href="#how-routing-works">How routing works</a> · <a href="https://github.com/krishantt/taildeck/issues">Report an issue</a></p>
+
+Keep your home NAS and work server connected at the same time. Use their full MagicDNS names in Terminal, Finder or your browser, even when both networks assign the same Tailscale IP.
+
+- Switch each network independently or toggle all of them together.
+- Sign in through Tailscale or connect to a custom HTTPS control server.
+- Expand a network to copy a device name. Select a device to test latency and see whether the path is direct or relayed.
+- Keep using the official Tailscale app if you like. TailDeck reuses its signed-in account without registering another node for that network.
+
+## Install
+
+**Apple silicon · macOS 14 or later · Administrator access for installation**
+
+This early release is ad hoc signed. The installer is unsigned and the release is not notarized by Apple. macOS may block installation. Review the source and the [release checksums](https://github.com/krishantt/taildeck/releases/latest) before approving software that installs a privileged helper.
+
+### Homebrew
+
+```sh
+brew tap krishantt/tap
+brew install --cask krishantt/tap/taildeck
+open -a TailDeck
+```
+
+### Download
+
+Open the [latest release](https://github.com/krishantt/taildeck/releases/latest). Download the standalone PKG or open the DMG and run the installer inside. Both install the same app and helper. Open **TailDeck** from Applications and look for the triangle of dots in your menu bar.
+
+## Connect your networks
+
+1. Click **Add tailnet** and complete sign-in in your browser. For Headscale, click the adjacent arrow, enter your server URL and optionally choose a display name.
+2. Repeat for a different network. Each TailDeck-managed profile registers a new device using your Mac’s local hostname. If the official app is already signed in, its network appears automatically as **Primary**.
+3. Expand a row and copy the full device name. For example, you could run both commands from the same Mac.
+
+```sh
+ssh user@nas.home.ts.net
+curl https://dashboard.work.ts.net
+```
+
+Use your actual device names. **Test connectivity** sends a Tailscale ping through the selected network. A successful ping confirms peer reachability. It does not check the destination service or system DNS.
+
+The **All** switch includes the native account. Quitting TailDeck stops only the sessions it started. Deleting a profile removes its menu entry but retains its local sign-in files and remote device registration.
+
+## How routing works
+
+One root-owned launchd helper configures a shared virtual interface and temporary split DNS for connected peers. The menu app runs a separate userspace Tailscale daemon for each managed profile. TCP forwarding runs under your user account. The helper releases the interface and DNS settings when the routing session closes. Reconnecting does not require another password.
+
+TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overlapping IPs reach the right network. Two managed profiles cannot advertise the same full name. Avoid conflicts with other VPNs using this range.
+
+| Supported | Outside the current scope |
+| --- | --- |
+| TCP services using full device names | UDP applications, ICMP and subnet routes |
+| macOS system DNS | Short search names and apps that bypass system DNS |
+| Names such as `nas.home.ts.net` and `db.work.internal` | Direct access to managed peers by their original IP |
+
+For another private DNS suffix, build from source and run `sudo ./install-helper.sh vpn.example.org`. Include all additional trusted suffixes in the command. This replaces the helper configuration.
+
+### Local access
+
+Use on a trusted, single-user Mac. The service checks the user ID of the local client. Processes running as the installing user can request routing and DNS within approved suffixes. Other local processes can access the loopback SOCKS listeners. Keep the profile keys in `~/.taildeck` private.
+
+The package installs the app in `/Applications/TailDeck.app`, the helper and uninstaller in `/Library/PrivilegedHelperTools`, and the service definition at `/Library/LaunchDaemons/local.taildeck.helper.plist`.
+
+## Update or uninstall
+
+Quit TailDeck before upgrading. Use `brew upgrade --cask krishantt/tap/taildeck` or run a newer installer. Package installation or upgrades may require administrator approval.
+
+For a Homebrew installation, run `brew uninstall --cask taildeck`. For a manual installation, run the following command.
+
+```sh
+sudo /Library/PrivilegedHelperTools/local.taildeck.uninstall
+```
+
+Both methods leave local profiles and remote registrations intact. Revoke devices in their respective admin consoles if you no longer need them.
+
+## Build from source
+
+Install Apple's Command Line Tools, Go 1.27.5 or later, and Python 3. Run these commands on an Apple silicon Mac.
+
+```sh
+git clone https://github.com/krishantt/taildeck.git
+cd taildeck
+make package
+```
+
+The build compiles Tailscale from pinned source, generates the app icon and third-party notices, runs the Swift checks, Go race tests and two-daemon smoke test, then validates the installer payload. Find the PKG, DMG and SHA256SUMS in `build/`. Building does not install anything.
+
+Use `make build` for just the app and helper, or `make test` for the automated checks. With the helper installed and all managed profiles off, run `python3 verify-helper.py` to exercise DNS, TCP forwarding and cleanup twice against a local echo server.
+
+TailDeck is an independent project. It is not affiliated with Tailscale Inc. or Headscale. The app bundle includes the Tailscale license and third-party notices.

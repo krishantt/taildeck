@@ -1,0 +1,50 @@
+"""Opt-in live smoke test. Run while other Taildeck routing sessions are off."""
+import json, socket, subprocess, threading, time, uuid, pathlib, select
+router = pathlib.Path(__file__).parent / "build/release/TailDeck.app/Contents/MacOS/router"
+
+def exact(c, n):
+    return c.recv(n, socket.MSG_WAITALL)
+
+def echo(listener):
+    with listener.accept()[0] as c:
+        c.settimeout(5)
+        assert exact(c, 3) == b"\x05\x01\x00"
+        c.sendall(b"\x05\x00")
+        assert exact(c, 10) == b"\x05\x01\x00\x01"+socket.inet_aton("100.64.0.7")+(8080).to_bytes(2,'big')
+        c.sendall(b"\x05\x00\x00\x01"+bytes(6))
+        c.sendall(exact(c,4))
+
+def test():
+    name="probe-"+uuid.uuid4().hex+".taildeck.internal"
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1",0))
+        listener.listen()
+        listener.settimeout(10)
+        port=listener.getsockname()[1]
+        process=subprocess.Popen([str(router)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+        try:
+            process.stdin.write(json.dumps({name:{"IP":"100.64.0.7","Port":port}})+"\n")
+            process.stdin.flush()
+            assert select.select([process.stdout],[],[],10)[0] and process.stdout.readline().strip()=="ready"
+            for _ in range(30):
+                if name in subprocess.check_output(["scutil","--dns"],text=True):break
+                time.sleep(.1)
+            else: raise RuntimeError("macOS did not install temporary DNS")
+            ip=socket.gethostbyname(name)
+            assert ip.startswith("198.19.")
+            threading.Thread(target=echo,args=(listener,),daemon=True).start()
+            with socket.create_connection((ip,8080),timeout=5) as c:
+                c.sendall(b"test")
+                assert exact(c,4)==b"test"
+        finally:
+            process.stdin.close()
+            process.wait(timeout=6)
+        for _ in range(30):
+            if name not in subprocess.check_output(["scutil","--dns"],text=True):break
+            time.sleep(.1)
+        else: raise RuntimeError("stale DNS after close")
+        print("DNS, TCP and cleanup passed")
+
+if __name__=="__main__":
+    test()
+    test()

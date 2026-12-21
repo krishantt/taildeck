@@ -1,0 +1,681 @@
+import SwiftUI
+import SystemConfiguration
+
+typealias ViewState<T> = SwiftUI.State<T>
+
+struct Profile: Codable, Identifiable {
+  var id = UUID()
+  var name: String
+  var server: String
+  var displayName: String?
+  var customName: String?
+  var title: String { customName ?? displayName ?? name }
+  var hosts: [String: String] = [:]
+}
+struct Destination: Codable {
+  let IP: String
+  let Port: Int
+}
+struct Status: Decodable {
+  struct Peer: Decodable {
+    let DNSName: String
+    let TailscaleIPs: [String]?
+  }
+  let CurrentTailnet: Primary.Network?
+  let BackendState: String
+  let AuthURL: String?
+  let Peer: [String: Peer]?
+}
+func process(_ name: String, _ args: [String]) -> Process {
+  let p = Process()
+  p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent(
+    name)
+  p.arguments = args
+  p.standardOutput = FileHandle.nullDevice
+  p.standardError = FileHandle.nullDevice
+  return p
+}
+final class Session {
+  let daemon: Process
+  let port: Int
+  let socket: String
+  var login: Process?
+  var message = "Starting…"
+  var url: URL?
+  var peers: [String: String] = [:]
+  var polling = false
+  var openLogin = false
+  init(_ profile: Profile, port: Int) throws {
+    self.port = port
+    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+      ".taildeck/" + profile.id.uuidString)
+    try FileManager.default.createDirectory(
+      at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    socket = dir.path + "/sock"
+    daemon = process(
+      "tailscaled",
+      [
+        "--socket=" + socket, "--statedir=" + dir.path, "--tun=userspace-networking",
+        "--socks5-server=127.0.0.1:\(port)", "--no-logs-no-support",
+      ])
+    try daemon.run()
+  }
+  func stop() {
+    if let login, login.isRunning { login.terminate() }
+    if daemon.isRunning { daemon.terminate() }
+  }
+}
+final class Deck: ObservableObject {
+  @Published var profiles =
+    (try? JSONDecoder().decode(
+      [Profile].self, from: UserDefaults.standard.data(forKey: "profiles") ?? Data())) ?? []
+  {
+    didSet {
+      UserDefaults.standard.set(try? JSONEncoder().encode(profiles), forKey: "profiles")
+      sync()
+    }
+  }
+  @Published var sessions: [UUID: Session] = [:]
+  @Published var ready = false
+  @Published var error = ""
+  @Published var primary: Primary?
+  @Published var changing = false
+  @Published var checked = false
+  var request = 0
+  var checking = false
+  var suffix: String? { primary?.CurrentTailnet?.MagicDNSSuffix }
+  var hasRows: Bool { primary != nil || !extras.isEmpty }
+  var allOn: Bool {
+    hasRows && (primary == nil || online) && extras.allSatisfy { sessions[$0.id] != nil }
+  }
+  var saved: [UUID: String] = [:]
+  var extras: [Profile] { profiles.filter { saved[$0.id] == nil || saved[$0.id] != suffix } }
+  var online: Bool { primary?.connected == true }
+  func checkNative(_ desired: Bool? = nil) {
+    guard !changing else { return }
+    let command = desired.flatMap { primary?.command($0) }
+    if desired != nil && command == nil { return }
+    if command == nil && checking { return }
+    changing = command != nil
+    request += 1
+    let token = request
+    checking = true
+    DispatchQueue.global().async {
+      if let command { _ = try? Primary.run(command) }
+      let result = Primary.signedIn()
+      DispatchQueue.main.async {
+        guard token == self.request else { return }
+        self.checking = false
+        self.changing = false
+        self.checked = true
+        self.primary = result
+        if let suffix = result?.CurrentTailnet?.MagicDNSSuffix, !suffix.isEmpty {
+          for profile in self.profiles
+          where self.saved[profile.id] == suffix && self.sessions[profile.id] != nil {
+            self.toggle(profile, false)
+          }
+        }
+        if let desired, result?.connected != desired {
+          self.error = "Check the connection in Tailscale."
+        }
+      }
+    }
+  }
+  let tunnel = Tunnel()
+  @Published var routingError = ""
+  var timer: Timer?
+  init() {
+    tunnel.report = { [weak self] active, message in
+      self?.ready = active
+      self?.routingError = message
+    }
+    signal(SIGPIPE, SIG_IGN)
+    for p in profiles { saved[p.id] = savedSuffix(p.id) }
+    checkNative()
+    if CommandLine.arguments.contains("--resume") {
+      for profile in extras where CommandLine.arguments.contains(profile.id.uuidString) {
+        toggle(profile, true)
+      }
+    }
+    timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+      self?.refresh()
+    }
+    NotificationCenter.default.addObserver(
+      forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+    ) { [weak self] _ in self?.stopAll() }
+  }
+  func sync() {
+    var map: [String: Destination] = [:]
+    for profile in extras {
+      guard let s = sessions[profile.id], s.message == "Connected" else { continue }
+      for (name, ip) in s.peers {
+        guard map[name] == nil else {
+          tunnel.apply(nil)
+          routingError = "Duplicate DNS name: " + name
+          return
+        }
+        map[name] = Destination(IP: ip, Port: s.port)
+      }
+    }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    tunnel.apply(map.isEmpty ? nil : try? encoder.encode(map))
+  }
+  func add(server: String = "", customName: String = "") {
+    let profile = Profile(
+      name: nextAlias(profiles.map(\.name)), server: server, customName: normalizedName(customName))
+    profiles.append(profile)
+    toggle(profile, true)
+    sessions[profile.id]?.openLogin = true
+  }
+  func toggle(_ profile: Profile, _ on: Bool) {
+    if !on {
+      sessions.removeValue(forKey: profile.id)?.stop()
+      sync()
+      return
+    }
+    guard extras.contains(where: { $0.id == profile.id }), sessions[profile.id] == nil else {
+      return
+    }
+    do {
+      var port = Int.random(in: 20000...55000)
+      while sessions.values.contains(where: { $0.port == port }) {
+        port = Int.random(in: 20000...55000)
+      }
+      let session = try Session(profile, port: port)
+      sessions[profile.id] = session
+      DispatchQueue.global().async {
+        for _ in 0..<40 {
+          if FileManager.default.fileExists(atPath: session.socket) { break }
+          Thread.sleep(forTimeInterval: 0.025)
+        }
+        DispatchQueue.main.async {
+          if self.sessions[profile.id] === session { self.refresh(only: profile.id) }
+        }
+      }
+    } catch { self.error = error.localizedDescription }
+  }
+  func stopAll() {
+    sessions.values.forEach { $0.stop() }
+    sessions.removeAll()
+    tunnel.apply(nil)
+  }
+  func offerLogin(_ s: Session, _ profile: Profile) {
+    guard let url = s.url else { return }
+    s.message = "Sign in required"
+    if s.openLogin {
+      s.openLogin = false
+      if !profile.server.isEmpty || url.host == "login.tailscale.com" {
+        NSWorkspace.shared.open(url)
+      }
+    }
+  }
+  func refresh(only id: UUID? = nil) {
+    if id == nil { checkNative() }
+    for profile in profiles where id == nil || id == profile.id {
+      guard let s = sessions[profile.id], !s.polling else { continue }
+      guard s.daemon.isRunning else {
+        toggle(profile, false)
+        error = "Couldn’t start " + profile.name + ". Try connecting again."
+        continue
+      }
+      s.polling = true
+      let p = process("tailscale", ["--socket=" + s.socket, "status", "--json", "--peers=true"])
+      let pipe = Pipe()
+      p.standardOutput = pipe
+      DispatchQueue.global().async {
+        var status: Status?
+        do {
+          try p.run()
+          let data = pipe.fileHandleForReading.readDataToEndOfFile()
+          status = try JSONDecoder().decode(Status.self, from: data)
+        } catch {}
+        DispatchQueue.main.async { [status] in
+          s.polling = false
+          guard self.sessions[profile.id] === s else { return }
+          self.objectWillChange.send()
+          guard let status else {
+            s.message = "Waiting for Tailscale…"
+            self.sync()
+            return
+          }
+          if status.BackendState == "Running" {
+            s.url = nil
+          } else if let auth = status.AuthURL, !auth.isEmpty {
+            s.url = URL(string: auth).flatMap {
+              $0.scheme == "https" ? $0 : nil
+            }
+          }
+          s.message = connectionLabel(status.BackendState)
+          if s.login == nil {
+            var args = [
+              "--socket=" + s.socket, "up", "--json", "--accept-dns=false", "--shields-up",
+              "--hostname="
+                + ((SCDynamicStoreCopyLocalHostName(nil) as String?)
+                  ?? String(ProcessInfo.processInfo.hostName.prefix { $0 != "." })),
+            ]
+            if !profile.server.isEmpty { args.append("--login-server=" + profile.server) }
+            let login = process("tailscale", args)
+            let output = Pipe()
+            login.standardOutput = output
+            s.login = login
+            do { try login.run() } catch {
+              s.login = nil
+              s.message = "Unable to start login"
+              return
+            }
+            DispatchQueue.global().async {
+              let h = output.fileHandleForReading
+              var buffer = Data()
+              while true {
+                let chunk = h.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+                if let state = try? JSONDecoder().decode(Status.self, from: buffer) {
+                  buffer.removeAll()
+                  guard let auth = state.AuthURL, let url = URL(string: auth), url.scheme == "https"
+                  else { continue }
+                  DispatchQueue.main.async {
+                    guard self.sessions[profile.id] === s, s.message != "Connected" else { return }
+                    self.objectWillChange.send()
+                    s.url = url
+                    self.offerLogin(s, profile)
+                  }
+                }
+              }
+            }
+          }
+          if status.BackendState == "Running" {
+            if self.saved[profile.id] == nil, let suffix = savedSuffix(profile.id) {
+              self.saved[profile.id] = suffix
+              if suffix == self.suffix {
+                self.toggle(profile, false)
+                return
+              }
+            }
+            if let title = status.CurrentTailnet?.Name, !title.isEmpty,
+              profile.displayName != title,
+              let index = self.profiles.firstIndex(where: { $0.id == profile.id })
+            {
+              self.profiles[index].displayName = title
+            }
+            s.openLogin = false
+            s.message = "Connected"
+            s.peers = [:]
+            for peer in status.Peer?.values ?? [:].values {
+              if let name = magicName(peer.DNSName, suffix: status.CurrentTailnet?.MagicDNSSuffix),
+                let ip = peer.TailscaleIPs?.first(where: { $0.contains(".") })
+              {
+                s.peers[String(name).lowercased()] = ip
+              }
+            }
+          } else if s.url != nil {
+            self.offerLogin(s, profile)
+          } else if s.login?.isRunning == false && s.login?.terminationStatus != 0 {
+            s.openLogin = false
+            s.message = "Login failed • check server"
+          }
+          self.sync()
+        }
+      }
+    }
+  }
+}
+
+private let actionSize: CGFloat = 32
+
+private struct DeckButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.system(size: 14, weight: .medium))
+      .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
+      .padding(.horizontal, 12)
+      .frame(height: actionSize)
+      .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+      .contentShape(Rectangle())
+      .opacity(configuration.isPressed ? 0.6 : 1)
+  }
+}
+
+struct CopyAddress: View {
+  let address: String
+  @ViewState var token: UUID?
+  var body: some View {
+    Button {
+      let board = NSPasteboard.general
+      board.clearContents()
+      if board.setString(address, forType: .string) { token = UUID() }
+    } label: {
+      Image(systemName: token == nil ? "doc.on.doc" : "checkmark").frame(
+        width: actionSize, height: actionSize
+      )
+      .contentShape(Rectangle())
+    }.buttonStyle(.plain).help("Copy " + address).accessibilityLabel("Copy " + address)
+      .task(id: token) {
+        guard token != nil else { return }
+        do {
+          try await Task.sleep(for: .seconds(1.5))
+          token = nil
+        } catch {}
+      }
+  }
+}
+struct Endpoint {
+  let network: String
+  let address: String
+  let probe: Probe
+}
+struct DevicePage: View {
+  let device: Endpoint
+  let active: Bool
+  let back: () -> Void
+  @ViewState var running = false
+  @ViewState var result = ""
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Button(action: back) {
+        Label("TailDeck", systemImage: "chevron.left").frame(height: actionSize)
+      }.buttonStyle(.plain)
+        .foregroundStyle(.tint)
+      Text(device.address.components(separatedBy: ".").first ?? device.address).font(.title2.bold())
+      Text(device.network).foregroundStyle(.secondary)
+      Divider()
+      HStack {
+        Text(device.address).textSelection(.enabled)
+        Spacer()
+        CopyAddress(address: device.address)
+      }
+      if device.address != device.probe.ip {
+        HStack {
+          Text(device.probe.ip).monospacedDigit()
+          Spacer()
+          CopyAddress(address: device.probe.ip)
+        }
+      }
+      Divider()
+      HStack {
+        Button("Test connectivity") {
+          running = true
+          result = ""
+          DispatchQueue.global().async {
+            let reply = device.probe.run()
+            DispatchQueue.main.async {
+              running = false
+              result = reply
+            }
+          }
+        }.disabled(running || !active)
+        Spacer()
+        if !active {
+          Text("Disconnected").foregroundStyle(.secondary)
+        } else if running {
+          ProgressView().controlSize(.small)
+        } else {
+          Text(result).monospacedDigit()
+        }
+      }
+    }.padding(20).frame(width: 420)
+  }
+}
+
+struct Panel: View {
+  @ObservedObject var deck: Deck
+  @ViewState var adding = false
+  @ViewState var value = ""
+  @ViewState var customName = ""
+  @ViewState var expanded: UUID?
+  @ViewState var selected: Endpoint?
+  @ViewState var remove: Profile?
+  var server: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+  @ViewState var showPrimary = false
+  @ViewBuilder var primaryRow: some View {
+    HStack(spacing: 12) {
+      Button {
+        showPrimary.toggle()
+      } label: {
+        HStack(spacing: 10) {
+          Image(systemName: showPrimary ? "chevron.down" : "chevron.right").font(.caption)
+            .frame(width: 12)
+          Circle().fill(deck.online ? Color.green : Color.secondary).frame(
+            width: 9, height: 9)
+          VStack(alignment: .leading, spacing: 3) {
+            Text(deck.primary?.CurrentTailnet?.Name ?? "Tailscale").font(
+              .body.weight(.medium)
+            ).lineLimit(1)
+            Text("Primary").font(.callout).foregroundStyle(.secondary)
+          }
+          Spacer()
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain)
+      Toggle("Primary", isOn: Binding(get: { deck.online }, set: { deck.checkNative($0) }))
+        .labelsHidden().toggleStyle(.switch).disabled(
+          deck.changing || deck.primary?.BackendState == "Starting")
+    }
+    if showPrimary {
+      ForEach(deck.primary?.addresses ?? [], id: \.self) { address in
+        if let ip = deck.primary?.peerIP(address) {
+          deviceRow(
+            Endpoint(
+              network: deck.primary?.CurrentTailnet?.Name ?? "Primary", address: address,
+              probe: Probe(ip: ip, socket: nil))
+          ).padding(.leading, 30)
+        }
+      }
+    }
+  }
+  var listHeight: CGFloat {
+    let devices = showPrimary ? (deck.primary?.addresses.count ?? 0) : 0
+    let rows = (deck.primary == nil ? 0 : 52) + deck.extras.count * 56 + devices * 48
+    return CGFloat(min(390, rows + (expanded == nil ? 0 : 165)))
+  }
+  func deviceRow(_ endpoint: Endpoint) -> some View {
+    HStack {
+      Button {
+        selected = endpoint
+      } label: {
+        HStack {
+          Text(endpoint.address).lineLimit(1).truncationMode(.middle)
+          Spacer()
+          Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain)
+      CopyAddress(address: endpoint.address)
+    }
+  }
+  func active(_ endpoint: Endpoint) -> Bool {
+    if let socket = endpoint.probe.socket {
+      return deck.sessions.values.contains {
+        $0.socket == socket && $0.message == "Connected"
+          && $0.peers.values.contains(endpoint.probe.ip)
+      }
+    }
+    return deck.online && deck.primary?.peerIP(endpoint.address) == endpoint.probe.ip
+  }
+  var body: some View {
+    if let selected {
+      DevicePage(device: selected, active: active(selected)) { self.selected = nil }
+    } else {
+      list
+    }
+  }
+  var list: some View {
+
+    VStack(alignment: .leading, spacing: 16) {
+      HStack {
+        HStack(spacing: 7) {
+          Image(systemName: MenuIcon.symbol)
+            .font(.system(size: 20, weight: .medium))
+            .foregroundStyle(
+              Color.primary
+            )
+            .accessibilityHidden(true)
+          Text("TailDeck").font(.title2.weight(.semibold))
+        }
+        Spacer()
+        if deck.hasRows {
+          Toggle(
+            "All",
+            isOn: Binding(
+              get: { deck.allOn },
+              set: { on in
+                if deck.primary != nil { deck.checkNative(on) }
+                if on { deck.extras.forEach { deck.toggle($0, true) } } else { deck.stopAll() }
+              })
+          ).toggleStyle(.switch).disabled(!deck.checked || deck.changing)
+        }
+      }
+      Divider()
+      if !deck.error.isEmpty {
+        Text(deck.error).foregroundStyle(.orange).font(.callout).fixedSize(
+          horizontal: false, vertical: true)
+      }
+      if !deck.routingError.isEmpty {
+        Text(deck.routingError).foregroundStyle(.orange).font(.callout).fixedSize(
+          horizontal: false, vertical: true)
+        Button("Retry routing") { deck.tunnel.retry() }
+      }
+      if let pending = remove {
+        Text("Delete \(pending.title) from TailDeck?").font(.headline)
+        Text(
+          "This disconnects the profile. Its local sign-in files and remote device registration remain."
+        ).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        HStack {
+          Spacer()
+          Button("Cancel") { remove = nil }
+          Button("Delete", role: .destructive) {
+            deck.toggle(pending, false)
+            deck.profiles.removeAll { $0.id == pending.id }
+            expanded = nil
+            remove = nil
+          }
+        }
+      } else if adding {
+        Text("Custom server").font(.headline)
+        TextField("Tailnet name (optional)", text: $customName).textFieldStyle(.roundedBorder)
+        TextField("https://headscale.example.com", text: $value).textFieldStyle(.roundedBorder)
+        HStack {
+          Spacer()
+          Button("Cancel") { adding = false }
+          Button("Sign in") {
+            deck.add(server: server, customName: customName)
+            adding = false
+          }.keyboardShortcut(.defaultAction).disabled(!validControlURL(server))
+        }
+      } else {
+        if deck.checked && deck.hasRows {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+              if deck.primary != nil { primaryRow }
+              ForEach(deck.extras) { p in row(p) }
+            }.padding(.vertical, 3)
+          }.frame(height: listHeight)
+        } else if !deck.checked {
+          ProgressView().controlSize(.small)
+        }
+      }
+      if !adding && remove == nil {
+        if deck.hasRows { Divider() }
+        HStack {
+          HStack(spacing: 0) {
+            Button {
+              deck.add()
+            } label: {
+              Label("Add tailnet", systemImage: "plus").padding(.horizontal, 12).frame(
+                height: actionSize
+              )
+              .contentShape(Rectangle())
+            }.help("Sign in with Tailscale")
+            Divider().frame(height: 18)
+            Button {
+              customName = ""
+              value = ""
+              adding = true
+            } label: {
+              Image(systemName: "chevron.down").font(.callout.weight(.semibold)).frame(
+                width: actionSize, height: actionSize
+              ).contentShape(Rectangle())
+            }.accessibilityLabel("Custom server").help("Use a custom control server")
+          }.font(.system(size: 14, weight: .medium)).buttonStyle(.plain).background(
+            .quaternary, in: RoundedRectangle(cornerRadius: 8))
+          Spacer()
+          Button("Quit") {
+            deck.stopAll()
+            NSApp.terminate(nil)
+          }.keyboardShortcut("q")
+        }
+      }
+    }.font(.system(size: 15)).padding(20).frame(width: 420)
+  }
+  @ViewBuilder func row(_ p: Profile) -> some View {
+    let s = deck.sessions[p.id]
+    HStack {
+      Button {
+        expanded = expanded == p.id ? nil : p.id
+      } label: {
+        HStack {
+          Image(systemName: expanded == p.id ? "chevron.down" : "chevron.right").font(.caption)
+            .frame(width: 12)
+          Circle().fill(s == nil ? Color.secondary : s?.message == "Connected" ? .green : .orange)
+            .frame(width: 9, height: 9)
+          VStack(alignment: .leading) {
+            Text(p.title).font(.body.weight(.medium)).lineLimit(1)
+            Text(
+              s?.message == "Connected" && !deck.ready ? "Starting routing" : s?.message ?? "Off"
+            )
+            .font(.callout).foregroundStyle(.secondary)
+          }
+          Spacer()
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain)
+      if let url = s?.url {
+        Button("Sign in") { NSWorkspace.shared.open(url) }
+      } else if s?.openLogin == true {
+        ProgressView().controlSize(.small)
+        Button("Sign in") {}.disabled(true)
+      }
+      Button {
+        remove = p
+      } label: {
+        Image(systemName: "trash").frame(width: actionSize, height: actionSize).contentShape(
+          Rectangle())
+      }.buttonStyle(.plain).foregroundStyle(.secondary).help("Delete tailnet").accessibilityLabel(
+        "Delete tailnet")
+      Toggle(p.title, isOn: Binding(get: { s != nil }, set: { deck.toggle(p, $0) })).labelsHidden()
+        .toggleStyle(.switch)
+    }
+    if expanded == p.id {
+      VStack(alignment: .leading, spacing: 8) {
+        Text(p.server.isEmpty ? "Tailscale" : p.server).font(.caption).foregroundStyle(.secondary)
+        if let s {
+          ForEach(s.peers.keys.sorted(), id: \.self) { name in
+            if let ip = s.peers[name] {
+              deviceRow(
+                Endpoint(network: p.title, address: name, probe: Probe(ip: ip, socket: s.socket)))
+            }
+          }
+        }
+      }.padding(.leading, 20)
+    }
+  }
+}
+private enum MenuIcon {
+  static let symbol = "point.3.connected.trianglepath.dotted"
+
+}
+
+@main struct Taildeck: App {
+  @StateObject var deck = Deck()
+  var body: some Scene {
+    MenuBarExtra {
+      Panel(deck: deck).buttonStyle(DeckButtonStyle()).controlSize(.regular)
+    } label: {
+      if deck.ready || deck.online {
+        Image(systemName: MenuIcon.symbol).fontWeight(.bold)
+          .accessibilityLabel("TailDeck connected")
+      } else {
+        Image(systemName: MenuIcon.symbol).fontWeight(.light).accessibilityLabel(
+          "TailDeck disconnected")
+      }
+    }.menuBarExtraStyle(.window)
+  }
+}
