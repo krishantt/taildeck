@@ -1,5 +1,6 @@
 import SwiftUI
 import SystemConfiguration
+import Darwin
 
 typealias ViewState<T> = SwiftUI.State<T>
 
@@ -54,6 +55,7 @@ final class Session {
     try FileManager.default.createDirectory(
       at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     socket = dir.path + "/sock"
+    try Self.stopExistingDaemons(socket: socket)
     daemon = process(
       "tailscaled",
       [
@@ -61,6 +63,57 @@ final class Session {
         "--socks5-server=127.0.0.1:\(port)", "--no-logs-no-support",
       ])
     try daemon.run()
+  }
+  private static func matchingDaemons(socket: String) throws -> [pid_t] {
+    let ps = Process()
+    ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+    ps.arguments = ["-ww", "-axo", "pid=,command="]
+    let output = Pipe()
+    ps.standardOutput = output
+    ps.standardError = FileHandle.nullDevice
+    try ps.run()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    ps.waitUntilExit()
+    guard ps.terminationStatus == 0 else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+    }
+    let executable = Bundle.main.executableURL!.deletingLastPathComponent()
+      .appendingPathComponent("tailscaled").path
+    let prefix = executable + " --socket=" + socket
+    return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+      .compactMap { line in
+        let fields = line.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard fields.count == 2, let pid = pid_t(fields[0]), pid != getpid() else { return nil }
+        let command = fields[1]
+        guard command.hasPrefix(prefix) else { return nil }
+        let end = command.index(command.startIndex, offsetBy: prefix.count)
+        guard end == command.endIndex || command[end].isWhitespace else { return nil }
+        return pid
+      }
+  }
+  private static func stopExistingDaemons(socket: String) throws {
+    for pid in try matchingDaemons(socket: socket) {
+      guard kill(pid, SIGTERM) == 0 || errno == ESRCH else {
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+      }
+      let deadline = Date().addingTimeInterval(2)
+      while kill(pid, 0) == 0 && Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.05)
+      }
+      if kill(pid, 0) == 0 {
+        guard try matchingDaemons(socket: socket).contains(pid) else { continue }
+        guard kill(pid, SIGKILL) == 0 || errno == ESRCH else {
+          throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        let killDeadline = Date().addingTimeInterval(2)
+        while kill(pid, 0) == 0 && Date() < killDeadline {
+          Thread.sleep(forTimeInterval: 0.05)
+        }
+        if kill(pid, 0) == 0, try matchingDaemons(socket: socket).contains(pid) {
+          throw NSError(domain: NSPOSIXErrorDomain, code: Int(ETIMEDOUT))
+        }
+      }
+    }
   }
   func stop() {
     if let login, login.isRunning { login.terminate() }
