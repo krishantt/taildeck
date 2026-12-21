@@ -42,6 +42,7 @@ final class Session {
   let socket: String
   var login: Process?
   var message = "Starting…"
+  var connected = false
   var url: URL?
   var peers: [String: String] = [:]
   var pendingSuffix: String?
@@ -88,7 +89,9 @@ final class Deck: ObservableObject {
   var suffix: String? { primary?.CurrentTailnet?.MagicDNSSuffix }
   var hasRows: Bool { primary != nil || !extras.isEmpty }
   var allOn: Bool {
-    hasRows && (primary == nil || online) && extras.allSatisfy { sessions[$0.id] != nil }
+    hasRows && (primary == nil || online) && extras.allSatisfy {
+      sessions[$0.id]?.connected == true
+    }
   }
   var saved: [UUID: String] = [:]
   var extras: [Profile] { profiles.filter { saved[$0.id] == nil || saved[$0.id] != suffix } }
@@ -174,7 +177,7 @@ final class Deck: ObservableObject {
   func sync() {
     var map: [String: Destination] = [:]
     for profile in extras {
-      guard let s = sessions[profile.id], s.message == "Connected" else { continue }
+      guard let s = sessions[profile.id], s.connected else { continue }
       for (name, ip) in s.peers {
         guard map[name] == nil else {
           tunnel.apply(nil)
@@ -254,18 +257,23 @@ final class Deck: ObservableObject {
         var status: Status?
         do {
           try p.run()
+          DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
+            if p.isRunning { p.terminate() }
+          }
           let data = pipe.fileHandleForReading.readDataToEndOfFile()
-          status = try JSONDecoder().decode(Status.self, from: data)
+          p.waitUntilExit()
+          if p.terminationStatus == 0 {
+            status = try JSONDecoder().decode(Status.self, from: data)
+          }
         } catch {}
         DispatchQueue.main.async { [status] in
           s.polling = false
           guard self.sessions[profile.id] === s else { return }
           self.objectWillChange.send()
           guard let status else {
-            s.message = "Waiting for Tailscale…"
-            self.sync()
             return
           }
+          s.connected = false
           if status.BackendState == "Running" {
             s.url = nil
           } else if let auth = status.AuthURL, !auth.isEmpty {
@@ -304,7 +312,7 @@ final class Deck: ObservableObject {
                   guard let auth = state.AuthURL, let url = URL(string: auth), url.scheme == "https"
                   else { continue }
                   DispatchQueue.main.async {
-                    guard self.sessions[profile.id] === s, s.message != "Connected" else { return }
+                    guard self.sessions[profile.id] === s, !s.connected else { return }
                     self.objectWillChange.send()
                     s.url = url
                     self.offerLogin(s, profile)
@@ -328,7 +336,6 @@ final class Deck: ObservableObject {
               self.profiles[index].displayName = title
             }
             s.openLogin = false
-            s.peers = [:]
             guard let domain = DNSTrust.suffix(status.CurrentTailnet?.MagicDNSSuffix) else {
               s.message = "No valid MagicDNS suffix"
               self.sync()
@@ -346,14 +353,17 @@ final class Deck: ObservableObject {
               return
             }
             s.message = "Connected"
+            var peers: [String: String] = [:]
             for peer in status.Peer?.values ?? [:].values {
               if let name = magicName(peer.DNSName, suffix: domain),
                 name.split(separator: ".", maxSplits: 1).last == Substring(domain),
                 let ip = peer.TailscaleIPs?.first(where: { $0.contains(".") })
               {
-                s.peers[name] = ip
+                peers[name] = ip
               }
             }
+            s.peers = peers
+            s.connected = true
           } else if s.url != nil {
             self.offerLogin(s, profile)
           } else if s.login?.isRunning == false && s.login?.terminationStatus != 0 {
@@ -531,7 +541,7 @@ struct Panel: View {
   func active(_ endpoint: Endpoint) -> Bool {
     if let socket = endpoint.probe.socket {
       return deck.sessions.values.contains {
-        $0.socket == socket && $0.message == "Connected"
+        $0.socket == socket && $0.connected
           && $0.peers.values.contains(endpoint.probe.ip)
       }
     }
