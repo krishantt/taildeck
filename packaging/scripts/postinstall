@@ -6,14 +6,15 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 label=local.taildeck.helper
 tool=/Library/PrivilegedHelperTools/$label
 plist=/Library/LaunchDaemons/$label.plist
-domain_re='^[a-z0-9-]+(\.[a-z0-9-]+)+$'
+codesign --verify --strict "$tool"
+suffix_is_valid() { "$tool" --validate-suffix "$1" >/dev/null 2>&1; }
 
 olduid='' suffixes=()
 if [[ -f $plist && ! -L $plist ]]; then
   olduid=$(plutil -extract ProgramArguments.1 raw "$plist" 2>/dev/null || true)
   i=2
   while arg=$(plutil -extract "ProgramArguments.$i" raw "$plist" 2>/dev/null); do
-    if [[ $arg =~ $domain_re ]]; then suffixes+=("$arg"); else echo "dropping invalid suffix: $arg" >&2; fi
+    if suffix_is_valid "$arg"; then suffixes+=("$arg"); else echo "dropping invalid suffix: $arg" >&2; fi
     i=$((i + 1))
   done
 fi
@@ -25,7 +26,6 @@ if ! [[ $uid =~ ^[0-9]+$ && $uid -ge 500 ]]; then uid=$olduid; fi
 
 chown root:wheel "$tool" /Library/PrivilegedHelperTools/local.taildeck.uninstall
 chmod 755 "$tool" /Library/PrivilegedHelperTools/local.taildeck.uninstall
-codesign --verify --strict "$tool"
 
 tmp=$(mktemp /Library/LaunchDaemons/.taildeck.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
