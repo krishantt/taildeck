@@ -2,6 +2,8 @@ import Foundation
 
 @main struct PrimaryTests {
   static func main() throws {
+    precondition(socksPortRange.lowerBound == 20000 && socksPortRange.upperBound == 49151)
+    precondition(socksPortRange.contains(49151) && !socksPortRange.contains(49152))
     for state in ["NoState", "Starting", ""] { precondition(connectionLabel(state) == "Starting…") }
     precondition(connectionLabel("Running") == "Connected")
     precondition(connectionLabel("UnknownState") == "Checking connection…")
