@@ -15,7 +15,7 @@ Keep your home NAS and work server connected at the same time. Use their full Ma
 
 ## Install
 
-**Apple silicon · macOS 14 or later · Administrator access for installation**
+**Apple silicon · macOS 14 or later · Administrator access for installation and new custom DNS domains**
 
 This early release is ad hoc signed. The installer is unsigned and the release is not notarized by Apple. macOS may block installation. Review the source and the [release checksums](https://github.com/krishantt/taildeck/releases/latest) before approving software that installs a privileged helper.
 
@@ -50,7 +50,7 @@ The **All** switch includes the native account. Quitting TailDeck stops only the
 
 ## How routing works
 
-One root-owned launchd helper configures a shared virtual interface and temporary split DNS for connected peers. The menu app runs a separate userspace Tailscale daemon for each managed profile. TCP forwarding runs under your user account. The helper releases the interface and DNS settings when the routing session closes. Reconnecting does not require another password.
+One root-owned launchd helper configures a shared virtual interface and temporary split DNS for connected peers. The menu app runs a separate userspace Tailscale daemon for each managed profile. TCP forwarding runs under your user account. The helper releases the interface and DNS settings when the routing session closes. Reconnecting to an approved domain does not require another password.
 
 TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overlapping IPs reach the right network. Two managed profiles cannot advertise the same full name. Avoid conflicts with other VPNs using this range.
 
@@ -58,9 +58,19 @@ TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overl
 | --- | --- |
 | TCP services using full device names | UDP applications, ICMP and subnet routes |
 | macOS system DNS | Short search names and apps that bypass system DNS |
-| Names such as `nas.home.ts.net` and `db.work.internal` | Direct access to managed peers by their original IP |
+| Full peer names such as `nas.home.ts.net`, `db.work.internal` and `git.vpn.example.org` | Direct access to managed peers by their original IP |
 
-For another private DNS suffix, build from source and run `sudo ./install-helper.sh vpn.example.org`. Include all additional trusted suffixes in the command. This replaces the helper configuration.
+### Custom DNS domains
+
+TailDeck reads the MagicDNS suffix from the connected network. Standard `network.ts.net` and `network.internal` names and existing installer-approved suffixes work automatically. For a custom suffix such as `vpn.example.org`, `home.arpa` or `lan`, TailDeck first asks for your trust and macOS requests administrator authorization once per new suffix. You do not need to rebuild or reinstall. The app remembers the decision for that profile. Another profile requesting the same custom domain still needs your confirmation.
+
+Only advertised peer names immediately under that suffix get DNS entries. A peer named `nas.vpn.example.org` cannot claim `nas.example.org`. Wildcards, IP literals, public suffixes such as `co.uk`, multicast `.local` and malformed domains are unsupported. The network must report a valid suffix and peer names.
+
+The helper stores approved custom domain names in a root-owned, locally readable file at `/var/db/local.taildeck.dns-<uid>.json`. To withdraw a custom approval for your Mac user, replace the example domain below. This affects all managed profiles using that domain.
+
+```sh
+sudo /Library/PrivilegedHelperTools/local.taildeck.helper --revoke "$(id -u)" vpn.example.org
+```
 
 ### Local access
 
@@ -78,7 +88,7 @@ For a Homebrew installation, run `brew uninstall --cask taildeck`. For a manual 
 sudo /Library/PrivilegedHelperTools/local.taildeck.uninstall
 ```
 
-Both methods leave local profiles and remote registrations intact. Revoke devices in their respective admin consoles if you no longer need them.
+Both methods leave local profiles, per-user DNS approvals and remote registrations intact. Revoke devices in their respective admin consoles if you no longer need them.
 
 ## Build from source
 
@@ -94,4 +104,8 @@ The build compiles Tailscale from pinned source, generates the app icon and thir
 
 Use `make build` for just the app and helper, or `make test` for the automated checks. With the helper installed and all managed profiles off, run `python3 verify-helper.py` to exercise DNS, TCP forwarding and cleanup twice against a local echo server.
 
-TailDeck is an independent project. It is not affiliated with Tailscale Inc. or Headscale. The app bundle includes the Tailscale license and third-party notices.
+## License
+
+TailDeck is available under the [MIT License](LICENSE). The bundled Tailscale tools and other dependencies retain their own licenses. See `TailDeck-LICENSE`, `Tailscale-LICENSE` and `ThirdPartyNotices.txt` in the app’s Contents/Resources directory.
+
+TailDeck is an independent project. It is not affiliated with Tailscale Inc. or Headscale.
