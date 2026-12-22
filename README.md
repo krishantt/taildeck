@@ -46,7 +46,7 @@ curl https://dashboard.work.ts.net
 
 Use your actual device names. **Test connectivity** sends a Tailscale ping through the selected network. A successful ping confirms peer reachability. It does not check the destination service or system DNS.
 
-The **All** switch includes the native account. Quitting TailDeck stops only the sessions it started. Deleting a profile removes its menu entry but retains its local sign-in files and remote device registration.
+The **All** switch includes the native account. Turn on **Open at Login** in the menu to launch TailDeck when you sign in to macOS. TailDeck remembers which managed profiles were on and reconnects them whenever the app launches. Quitting TailDeck stops only the sessions it started. Deleting a profile removes its menu entry but retains its local sign-in files and remote device registration.
 
 ## How routing works
 

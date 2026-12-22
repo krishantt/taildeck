@@ -9,6 +9,9 @@ import Foundation
     precondition(connectionLabel("UnknownState") == "Checking connection…")
     precondition(normalizedName("  Work VPN  ") == "Work VPN")
     precondition(normalizedName("   ") == nil)
+    let resumeID = UUID()
+    precondition(
+      resumedProfileIDs([resumeID.uuidString, "invalid", resumeID.uuidString]) == [resumeID])
     precondition(nextAlias(["tailnet-1", "tailnet-3"]) == "tailnet-2")
     precondition(validControlURL("https://headscale.example.com:8443"))
     precondition(
