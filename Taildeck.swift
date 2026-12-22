@@ -19,6 +19,7 @@ struct Destination: Codable {
   let IP: String
   let Port: Int
   let NoSearch: Bool
+  let UniqueShort: Bool
 }
 struct Status: Decodable {
   struct Peer: Decodable {
@@ -181,14 +182,12 @@ final class Deck: ObservableObject {
     DispatchQueue.global().async {
       if let command { _ = try? Primary.run(command) }
       let result = Primary.signedIn()
-      let otherSearch = Deck.hasOtherSearchDomains()
       DispatchQueue.main.async {
         guard token == self.request else { return }
         let firstCheck = !self.checked
         self.checking = false
         self.changing = false
         self.checked = true
-        self.externalSearch = otherSearch
         self.primary = result
         self.sync()
         if let suffix = result?.CurrentTailnet?.MagicDNSSuffix, !suffix.isEmpty {
@@ -252,30 +251,16 @@ final class Deck: ObservableObject {
     ) { [weak self] _ in self?.stopAll(preserveResume: true) }
   }
   @Published var conflicts = DNSConflicts()
-  private var externalSearch = false
-  private static func hasOtherSearchDomains() -> Bool {
-    guard let store = SCDynamicStoreCreate(nil, "TailDeck" as CFString, nil, nil),
-      let keys = SCDynamicStoreCopyKeyList(store, "State:/Network/Service/.*/DNS" as CFString) as? [String]
-    else { return true }
-    for key in keys where !key.contains("/Service/taildeck-") {
-      guard let dns = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any] else { continue }
-      if let domains = dns["SearchDomains"] as? [String], !domains.isEmpty { return true }
-      if let domain = dns["DomainName"] as? String, !domain.isEmpty { return true }
-      if (dns["SupplementalMatchDomainsNoSearch"] as? NSNumber)?.boolValue != true,
-        let domains = dns["SupplementalMatchDomains"] as? [String],
-        domains.contains(where: { !$0.isEmpty }) { return true }
-    }
-    return false
-  }
   func sync() {
     var map: [String: Destination] = [:]
     let live = extras.compactMap { sessions[$0.id] }.filter { $0.connected }
     let policy = DNSConflicts(managed: live.flatMap { $0.peers.keys },
-      native: primary?.addresses ?? [], externalSearch: externalSearch)
+      native: primary?.addresses ?? [])
     if conflicts != policy { conflicts = policy }
     for s in live {
       for (name, ip) in s.peers where !policy.blocked.contains(name) {
-        map[name] = Destination(IP: ip, Port: s.port, NoSearch: policy.noSearch)
+        map[name] = Destination(IP: ip, Port: s.port, NoSearch: policy.filteredSearch,
+          UniqueShort: policy.filteredSearch && !policy.ambiguous.contains(name))
       }
     }
     let encoder = JSONEncoder()
@@ -766,10 +751,8 @@ struct Panel: View {
           horizontal: false, vertical: true)
         Button("Retry routing") { deck.tunnel.retry() }
       }
-      if deck.conflicts.noSearch {
-        Text(deck.conflicts.ambiguous.isEmpty
-          ? "Another DNS search domain is active. Use full device names."
-          : "Duplicate device names. Short names paused. Expand a network to copy full names.")
+      if deck.conflicts.filteredSearch {
+        Text("Duplicate device names. Use full names for the marked devices.")
           .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
       }
       if let revoke, let p = deck.extras.first(where: { $0.id == revoke }),

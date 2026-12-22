@@ -223,11 +223,9 @@ func availablePort(excluding reserved: Set<Int>, candidate: () -> Int = {
 struct DNSConflicts: Equatable {
   var blocked = Set<String>()
   var ambiguous = Set<String>()
-  var externalSearch = false
-  var noSearch: Bool { externalSearch || !ambiguous.isEmpty }
+  var filteredSearch: Bool { !ambiguous.isEmpty }
 
-  init(managed: [String] = [], native: [String] = [], externalSearch: Bool = false) {
-    self.externalSearch = externalSearch && !managed.isEmpty
+  init(managed: [String] = [], native: [String] = []) {
     let groups = Dictionary(grouping: (managed + native).map { $0.lowercased() }) {
       String($0.prefix { $0 != "." })
     }

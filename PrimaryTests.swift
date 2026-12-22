@@ -6,13 +6,12 @@ import Foundation
     precondition(socksPortRange.contains(49151) && !socksPortRange.contains(49152))
     let home = "nas.home.ts.net", work = "nas.work.internal", healthy = "git.work.internal"
     let overlap = DNSConflicts(managed: [home, work, healthy])
-    precondition(overlap.noSearch && overlap.ambiguous == [home, work] && overlap.blocked.isEmpty)
+    precondition(overlap.filteredSearch && overlap.ambiguous == [home, work] && overlap.blocked.isEmpty)
     let collision = DNSConflicts(managed: [home, home, healthy])
     precondition(collision.blocked == [home] && !collision.blocked.contains(healthy))
-    precondition(DNSConflicts(managed: [home], native: [work.uppercased()]).noSearch)
+    precondition(DNSConflicts(managed: [home], native: [work.uppercased()]).filteredSearch)
     precondition(DNSConflicts(managed: [home], native: [home]).blocked == [home])
-    precondition(DNSConflicts(managed: [home], externalSearch: true).noSearch)
-    precondition(!DNSConflicts(managed: [home, healthy]).noSearch)
+    precondition(!DNSConflicts(managed: [home, healthy]).filteredSearch)
     var health = RefreshHealth()
     health.record(true)
     let checked = health.lastSuccess

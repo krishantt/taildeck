@@ -54,3 +54,20 @@ func TestDirectIPFiltering(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestFilteredShortNames(t *testing.T) {
+	r := router{ids: map[string]string{}}
+	peers := map[string]target{
+		"nas.home.ts.net":   {"100.64.0.1", 21111},
+		"nas.work.internal": {"100.64.0.2", 22222},
+		"git.work.internal": {"100.64.0.3", 22222},
+	}
+	r.updateWithAliases(peers, map[string]string{"git.taildeck.invalid": "git.work.internal"})
+	if r.names["git.taildeck.invalid."] == "" || r.names["git.taildeck.invalid."] != r.names["git.work.internal."] || r.names["nas.taildeck.invalid."] != "" || r.names["nas.work.internal."] == r.names["nas.home.ts.net."] {
+		t.Fatal(r.names)
+	}
+	r.update(peers)
+	if r.names["git.taildeck.invalid."] != "" {
+		t.Fatal("stale alias")
+	}
+}

@@ -51,7 +51,9 @@ type router struct {
 	ids    map[string]string
 }
 
-func (r *router) update(m map[string]target) {
+func (r *router) update(m map[string]target) { r.updateWithAliases(m, nil) }
+
+func (r *router) updateWithAliases(m map[string]target, aliases map[string]string) {
 	r.Lock()
 	defer r.Unlock()
 	r.names = map[string]string{}
@@ -78,6 +80,11 @@ func (r *router) update(m map[string]target) {
 			} else {
 				r.direct[t.IP] = t
 			}
+		}
+	}
+	for alias, name := range aliases {
+		if ip := r.names[name+"."]; ip != "" && r.names[alias+"."] == "" {
+			r.names[alias+"."] = ip
 		}
 	}
 }

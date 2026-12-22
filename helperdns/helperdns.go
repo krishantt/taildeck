@@ -124,14 +124,18 @@ func New() (*Store, error) {
 	}, nil
 }
 
+const FilteredSuffix = "taildeck.invalid"
+
 // Set replaces the match domains with exactly names. Empty names removes the config.
-func (s *Store) Set(names []string, noSearch bool) error {
+func (s *Store) Set(names []string, noSearch, filtered bool) error {
 	clean, err := normalize(names)
 	if err != nil {
 		return err
 	}
 	var search []string
-	if !noSearch {
+	if filtered {
+		search = []string{FilteredSuffix}
+	} else if !noSearch {
 		search = deriveSuffixes(clean)
 	}
 	s.mu.Lock()
@@ -190,9 +194,9 @@ func normalize(names []string) ([]string, error) {
 	return out, nil
 }
 
-// isPrivateSearchSuffix returns true only for namespaces that won't shadow
+// IsPrivateSearchSuffix returns true only for namespaces that won't shadow
 // unrelated public hosts when added as a supplemental search domain.
-func isPrivateSearchSuffix(s string) bool {
+func IsPrivateSearchSuffix(s string) bool {
 	if s == "" || s == "local" || s == "localhost" || strings.HasSuffix(s, ".local") {
 		return false
 	}
@@ -206,7 +210,7 @@ func deriveSuffixes(names []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0)
 	for _, n := range names {
-		if _, suf, ok := strings.Cut(n, "."); ok && isPrivateSearchSuffix(suf) && !seen[suf] {
+		if _, suf, ok := strings.Cut(n, "."); ok && IsPrivateSearchSuffix(suf) && !seen[suf] {
 			seen[suf] = true
 			out = append(out, suf)
 		}

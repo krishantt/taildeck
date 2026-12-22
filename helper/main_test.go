@@ -84,8 +84,15 @@ func TestApproval(t *testing.T) {
 }
 
 func TestNoSearch(t *testing.T) {
-	_, _, disabled, err := parseRequest([]byte(`{"names":["nas.home.ts.net"],"noSearch":true}`))
-	if err != nil || !disabled {
+	_, _, policy, err := parseRequest([]byte(`{"names":["nas.home.ts.net"],"noSearch":true}`))
+	if err != nil || !policy.disabled || policy.filtered {
 		t.Fatal("lost search policy", err)
+	}
+}
+
+func TestFilteredSearch(t *testing.T) {
+	_, _, policy, err := parseRequest([]byte(`{"names":["git.work.internal"],"noSearch":true,"filtered":true}`))
+	if err != nil || !policy.filtered || !policy.disabled {
+		t.Fatal(policy, err)
 	}
 }

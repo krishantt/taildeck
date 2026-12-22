@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
+	"local/taildeck/helperdns"
 	"net"
 	"os"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -38,15 +40,21 @@ func runClient() error {
 	for scan.Scan() {
 		var entries map[string]struct {
 			target
-			NoSearch bool
+			NoSearch    bool
+			UniqueShort bool
 		}
 		if json.Unmarshal(scan.Bytes(), &entries) != nil {
 			return errors.New("Invalid route data")
 		}
 		m := make(map[string]target, len(entries))
 		noSearch := false
+		aliases := map[string]string{}
 		for name, entry := range entries {
 			m[name] = entry.target
+			short, suffix, ok := strings.Cut(name, ".")
+			if ok && entry.UniqueShort && helperdns.IsPrivateSearchSuffix(suffix) {
+				aliases[short+"."+helperdns.FilteredSuffix] = name
+			}
 			noSearch = noSearch || entry.NoSearch
 		}
 		names := make([]string, 0, len(m))
@@ -54,13 +62,14 @@ func runClient() error {
 			names = append(names, k)
 		}
 		sort.Strings(names)
-		rt.update(m)
+		rt.updateWithAliases(m, aliases)
 		c.SetDeadline(time.Now().Add(8 * time.Second))
 		req := struct {
 			NoSearch bool     `json:"noSearch,omitempty"`
+			Filtered bool     `json:"filtered,omitempty"`
 			Names    []string `json:"names"`
 			IPs      []string `json:"ips,omitempty"`
-		}{NoSearch: noSearch, Names: names, IPs: rt.directIPs()}
+		}{NoSearch: noSearch, Filtered: len(aliases) > 0, Names: names, IPs: rt.directIPs()}
 		if e = json.NewEncoder(c).Encode(req); e != nil {
 			return e
 		}
