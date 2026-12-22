@@ -1,0 +1,37 @@
+# TailDeck architecture
+
+This describes the macOS package shipped in [v0.4.0](https://github.com/krishantt/taildeck/releases/tag/v0.4.0). See the [roadmap](roadmap.md) for proposed changes.
+
+## Who owns each connection?
+
+The menu app can reuse the signed-in account in the official Tailscale app. [Primary.swift](../Primary.swift) reads its CLI status and sends connect or disconnect commands. The official app owns that network’s routes. A managed profile matching the primary suffix stays visible but cannot start a duplicate connection.
+
+For each managed profile, [Taildeck.swift](../Taildeck.swift) starts a userspace Tailscale daemon with its own state directory, Unix socket and loopback SOCKS5 listener. Each profile registers a separate device on its network. Profiles and reconnect preferences live in UserDefaults. Sign-in state lives under `~/.taildeck/<profile UUID>/`. Removing a profile leaves that state and the remote registration intact.
+
+The app polls every two seconds. Failed polls preserve the previous routes and three consecutive failures mark the status stale. A confirmed disconnect withdraws the profile’s routes. On launch, the app checks the native account before restoring managed connections.
+
+## How a connection reaches a peer
+
+Suppose two networks both assign `100.64.0.7` to a NAS. Use the full name to choose a network.
+
+1. The app sends [the router](../router/client_darwin.go) a table mapping each full name to its peer IPv4 address and profile’s SOCKS port.
+2. The router sends the [privileged helper](../helper/main.go) the names, eligible direct addresses and search policy. The helper validates the request, configures a shared utun interface and passes its file descriptor back over a Unix socket.
+3. [Temporary macOS DNS settings](../helperdns/helperdns.go) direct matching queries to `198.19.255.253`. The [router](../router/main.go) answers A queries with distinct synthetic addresses in `198.19.0.0/16`. Both NAS names can therefore resolve to different addresses.
+4. The router receives packets from utun and uses the destination to select the profile. TCP uses SOCKS5 CONNECT. [UDP](../router/udp.go) keeps a SOCKS5 UDP association per flow and discards replies from unexpected peers. A changed or withdrawn route cancels the affected associations.
+5. The helper also installs individual IPv4 host routes for eligible direct addresses. When two managed profiles claim the same address, the router omits that direct route. Use full names when another VPN also uses the address.
+
+The package builds [FreeTunnel.swift](../FreeTunnel.swift) via [build.sh](../build.sh). The Network Extension sources are a separate experimental path. The shipping helper only routes selected destinations. It does not install an internet default route.
+
+## DNS conflicts and trust
+
+- Duplicate full names are withheld from managed routing. Other names remain available.
+- When short names collide, the router uses `taildeck.invalid` as a temporary search suffix for unique private names. Other macOS resolvers can answer first. Full names are the reliable way to select between networks.
+- [DNSTrust.swift](../DNSTrust.swift) checks the profile’s decision and the helper’s per-user approval for custom suffixes. **Forget trust** disconnects one profile. [Revoking helper approval](../README.md#custom-dns-domains) affects all profiles using that suffix.
+
+## Privilege boundary and cleanup
+
+The root helper checks the client’s macOS user ID. The router verifies that the helper runs as root. This boundary distinguishes users, not individual apps running as the same user. Local processes can reach loopback SOCKS listeners. Use a trusted Mac.
+
+When the last managed route disappears, the app closes the router input. The helper removes host routes, releases utun and closes its temporary DNS session. During troubleshooting, distinguish peer reachability, system name resolution and service availability. The device page tests these separately, with an optional TCP port check.
+
+For build commands and live helper checks, see [Build from source](../README.md#build-from-source).

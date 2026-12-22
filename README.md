@@ -96,6 +96,12 @@ sudo /Library/PrivilegedHelperTools/np.com.krishant.taildeck.uninstall
 
 Both methods leave local profiles, per-user DNS approvals and remote registrations intact. Revoke devices in their respective admin consoles if you no longer need them.
 
+## Project documentation
+
+- [Architecture](docs/architecture.md) covers profile isolation, packet routing, DNS trust and helper privileges.
+- [Roadmap](docs/roadmap.md) tracks exit nodes, IPv6 and outstanding verification work.
+
+
 ## Build from source
 
 Install Apple's Command Line Tools, Go 1.27.5 or later, and Python 3. Run these commands on an Apple silicon Mac.
