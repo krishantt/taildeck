@@ -1,11 +1,56 @@
 package main
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestSuffixes(t *testing.T) {
 	for name, want := range map[string]bool{"host.work.ts.net": true, "host.home.internal": true, "host.ts.net": false, "host.example.org": false, "host.work.ts.net.example.org": false, "host.vpn.example.org": true, "host.fakevpn.example.org": false} {
 		if allowed(name, []string{"vpn.example.org"}) != want {
 			t.Error(name)
+		}
+	}
+}
+
+func TestParseRequestAndPeerIP(t *testing.T) {
+	names, ips, err := parseRequest([]byte(`["nas.home.ts.net"]`))
+	if err != nil || !reflect.DeepEqual(names, []string{"nas.home.ts.net"}) || len(ips) != 0 {
+		t.Fatalf("legacy array: %v %v %v", names, ips, err)
+	}
+	names, ips, err = parseRequest([]byte(`{"names":["nas.home.ts.net"],"ips":["100.64.0.2","100.64.0.1","100.64.0.2"]}`))
+	if err != nil || !reflect.DeepEqual(names, []string{"nas.home.ts.net"}) || !reflect.DeepEqual(ips, []string{"100.64.0.1", "100.64.0.2"}) {
+		t.Fatalf("object request: %v %v %v", names, ips, err)
+	}
+	for _, bad := range []string{
+		"100.100.100.100",
+		"100.64.0.0",
+		"100.127.255.255",
+		"100.63.255.255",
+		"100.128.0.0",
+		"127.0.0.1",
+		"192.168.1.1",
+		"10.0.0.1",
+		"198.19.0.1",
+		"8.8.8.8",
+		"::ffff:100.64.0.1",
+		"0100.64.0.1",
+		"",
+		"not-an-ip",
+	} {
+		if validatePeerIP(bad) == nil {
+			t.Errorf("accepted invalid peer IP %q", bad)
+		}
+	}
+	for _, badReq := range []string{
+		`[]`,
+		`{"names":[],"ips":["100.64.0.1"]}`,
+		`{"names":["nas.home.ts.net"],"ips":["127.0.0.1"]}`,
+		`{"names":["nas.home.ts.net"],"ips":["100.100.100.100"]}`,
+		`not-json`,
+	} {
+		if _, _, err := parseRequest([]byte(badReq)); err == nil {
+			t.Errorf("accepted invalid request %s", badReq)
 		}
 	}
 }

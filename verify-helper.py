@@ -6,16 +6,18 @@ def exact(c, n):
     return c.recv(n, socket.MSG_WAITALL)
 
 def echo(listener):
-    with listener.accept()[0] as c:
-        c.settimeout(5)
-        assert exact(c, 3) == b"\x05\x01\x00"
-        c.sendall(b"\x05\x00")
-        assert exact(c, 10) == b"\x05\x01\x00\x01"+socket.inet_aton("100.64.0.7")+(8080).to_bytes(2,'big')
-        c.sendall(b"\x05\x00\x00\x01"+bytes(6))
-        c.sendall(exact(c,4))
+    for _ in range(2):
+        with listener.accept()[0] as c:
+            c.settimeout(5)
+            assert exact(c, 3) == b"\x05\x01\x00"
+            c.sendall(b"\x05\x00")
+            assert exact(c, 10) == b"\x05\x01\x00\x01"+socket.inet_aton("100.64.0.7")+(8080).to_bytes(2,'big')
+            c.sendall(b"\x05\x00\x00\x01"+bytes(6))
+            c.sendall(exact(c,4))
 
 def test():
-    name="probe-"+uuid.uuid4().hex+".taildeck.internal"
+    short="probe-"+uuid.uuid4().hex[:12]
+    name=short+".taildeck.internal"
     with socket.socket() as listener:
         listener.bind(("127.0.0.1",0))
         listener.listen()
@@ -32,18 +34,26 @@ def test():
             else: raise RuntimeError("macOS did not install temporary DNS")
             ip=socket.gethostbyname(name)
             assert ip.startswith("198.19.")
+            short_ip=socket.gethostbyname(short)
+            assert short_ip==ip, f"short name resolved to {short_ip}, want {ip}"
             threading.Thread(target=echo,args=(listener,),daemon=True).start()
             with socket.create_connection((ip,8080),timeout=5) as c:
                 c.sendall(b"test")
                 assert exact(c,4)==b"test"
+            with socket.create_connection(("100.64.0.7",8080),timeout=5) as c:
+                c.sendall(b"ipok")
+                assert exact(c,4)==b"ipok"
         finally:
             process.stdin.close()
             process.wait(timeout=6)
-        for _ in range(30):
-            if name not in subprocess.check_output(["scutil","--dns"],text=True):break
+        for _ in range(80):
+            dns=subprocess.check_output(["scutil","--dns"],text=True)
+            if name not in dns and "taildeck.internal" not in dns:break
             time.sleep(.1)
         else: raise RuntimeError("stale DNS after close")
-        print("DNS, TCP and cleanup passed")
+        routes=subprocess.check_output(["netstat","-rn","-f","inet"],text=True)
+        assert "100.64.0.7 " not in routes, "stale direct host route after close"
+        print("DNS, short name, direct IP, TCP and cleanup passed")
 
 if __name__=="__main__":
     test()

@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,15 @@ import (
 
 const dnsIP = "198.19.255.253"
 
+const magicDNSIP = "100.100.100.100"
+
+var _, tailscaleNet, _ = net.ParseCIDR("100.64.0.0/10")
+
+func isTailscalePeerIP(s string) bool {
+	ip4 := net.ParseIP(s).To4()
+	return ip4 != nil && ip4.String() == s && tailscaleNet.Contains(ip4) && s != magicDNSIP && s != "100.64.0.0" && s != "100.127.255.255"
+}
+
 type target struct {
 	IP   string
 	Port int
@@ -37,6 +47,7 @@ type router struct {
 	sync.RWMutex
 	names  map[string]string
 	routes map[string]target
+	direct map[string]target
 	ids    map[string]string
 }
 
@@ -45,6 +56,8 @@ func (r *router) update(m map[string]target) {
 	defer r.Unlock()
 	r.names = map[string]string{}
 	r.routes = map[string]target{}
+	r.direct = map[string]target{}
+	ambiguous := map[string]bool{}
 	for name, t := range m {
 		key := name + "/" + t.IP
 		ip := r.ids[key]
@@ -58,7 +71,26 @@ func (r *router) update(m map[string]target) {
 		}
 		r.names[strings.ToLower(name)+"."] = ip
 		r.routes[ip] = t
+		if isTailscalePeerIP(t.IP) && !ambiguous[t.IP] {
+			if prev, exists := r.direct[t.IP]; exists && prev.Port != t.Port {
+				delete(r.direct, t.IP)
+				ambiguous[t.IP] = true
+			} else {
+				r.direct[t.IP] = t
+			}
+		}
 	}
+}
+
+func (r *router) directIPs() []string {
+	r.RLock()
+	defer r.RUnlock()
+	ips := make([]string, 0, len(r.direct))
+	for ip := range r.direct {
+		ips = append(ips, ip)
+	}
+	sort.Strings(ips)
+	return ips
 }
 func (r *router) answer(q *dns.Msg) *dns.Msg {
 	a := new(dns.Msg)
@@ -143,6 +175,9 @@ func (r *router) HandleTCP(c adapter.TCPConn) {
 		}
 		r.RLock()
 		t, ok := r.routes[local]
+		if !ok {
+			t, ok = r.direct[local]
+		}
 		r.RUnlock()
 		if !ok {
 			return

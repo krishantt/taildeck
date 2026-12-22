@@ -1,8 +1,9 @@
 //go:build darwin
 
-// Package helperdns installs transient split DNS for exact peer FQDNs via
-// SCDynamicStore. Keys are temporary: configd drops them when the session
-// closes (Close, or helper process exit/crash).
+// Package helperdns installs transient split DNS for exact peer FQDNs (and
+// search suffixes for short MagicDNS names) via SCDynamicStore. Keys are
+// temporary: configd drops them when the session closes (Close, or helper
+// process exit/crash).
 package helperdns
 
 /*
@@ -18,11 +19,17 @@ static CFStringRef hd_str(const char *s) {
 	return CFStringCreateWithCString(NULL, s, kCFStringEncodingUTF8);
 }
 
-// hd_set replaces the temporary DNS key. n == 0 just removes it. Returns 0 on success.
-static int hd_set(SCDynamicStoreRef st, const char *key, const char *server, int port, char **names, int n) {
+// hd_set replaces the temporary DNS keys. n == 0 just removes them.
+// Exact peer FQDNs go in key with SupplementalMatchDomainsNoSearch=1.
+// Private MagicDNS suffixes go in searchKey without NoSearch so macOS adds
+// them to resolver search domains for short-name lookups (e.g. `razako`).
+// Returns 0 on success.
+static int hd_set(SCDynamicStoreRef st, const char *key, const char *searchKey, const char *server, int port, char **names, int n, char **search, int nsearch) {
 	CFStringRef k = hd_str(key);
+	CFStringRef sk = hd_str(searchKey);
 	SCDynamicStoreRemoveValue(st, k); // AddTemporaryValue fails if the key already exists
-	if (n == 0) { CFRelease(k); return 0; }
+	SCDynamicStoreRemoveValue(st, sk);
+	if (n == 0) { CFRelease(sk); CFRelease(k); return 0; }
 
 	CFMutableArrayRef domains = CFArrayCreateMutable(NULL, n, &kCFTypeArrayCallBacks);
 	for (int i = 0; i < n; i++) {
@@ -43,15 +50,37 @@ static int hd_set(SCDynamicStoreRef st, const char *key, const char *server, int
 	CFDictionarySetValue(dict, CFSTR("SupplementalMatchDomainsNoSearch"), noSearch);
 
 	Boolean ok = SCDynamicStoreAddTemporaryValue(st, k, dict);
+	int rc = ok ? 0 : SCError();
+
+	if (rc == 0 && nsearch > 0) {
+		CFMutableArrayRef searchDomains = CFArrayCreateMutable(NULL, nsearch, &kCFTypeArrayCallBacks);
+		for (int i = 0; i < nsearch; i++) {
+			CFStringRef s = hd_str(search[i]);
+			CFArrayAppendValue(searchDomains, s);
+			CFRelease(s);
+		}
+		CFMutableDictionaryRef sdict = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		CFDictionarySetValue(sdict, kSCPropNetDNSServerAddresses, servers);
+		CFDictionarySetValue(sdict, kSCPropNetDNSServerPort, p);
+		CFDictionarySetValue(sdict, kSCPropNetDNSSupplementalMatchDomains, searchDomains);
+		if (!SCDynamicStoreAddTemporaryValue(st, sk, sdict)) {
+			rc = SCError();
+		}
+		CFRelease(sdict);
+		CFRelease(searchDomains);
+	}
 
 	CFRelease(dict); CFRelease(p); CFRelease(noSearch); CFRelease(servers);
-	CFRelease(srv); CFRelease(domains); CFRelease(k);
-	return ok ? 0 : SCError();
+	CFRelease(srv); CFRelease(domains); CFRelease(sk); CFRelease(k);
+	return rc;
 }
 
-static void hd_close(SCDynamicStoreRef st, const char *key) {
+static void hd_close(SCDynamicStoreRef st, const char *key, const char *searchKey) {
 	CFStringRef k = hd_str(key);
+	CFStringRef sk = hd_str(searchKey);
 	SCDynamicStoreRemoveValue(st, k);
+	SCDynamicStoreRemoveValue(st, sk);
+	CFRelease(sk);
 	CFRelease(k);
 	CFRelease(st);
 }
@@ -62,6 +91,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"unsafe"
@@ -73,9 +103,10 @@ const (
 )
 
 type Store struct {
-	mu  sync.Mutex
-	st  C.SCDynamicStoreRef
-	key string
+	mu        sync.Mutex
+	st        C.SCDynamicStoreRef
+	key       string
+	searchKey string
 }
 
 // New opens an SCDynamicStore session. Nothing is configured until Set.
@@ -86,7 +117,11 @@ func New() (*Store, error) {
 	}
 	var id [16]byte
 	rand.Read(id[:])
-	return &Store{st: st, key: fmt.Sprintf("State:/Network/Service/taildeck-%x/DNS", id)}, nil
+	return &Store{
+		st:        st,
+		key:       fmt.Sprintf("State:/Network/Service/taildeck-%x/DNS", id),
+		searchKey: fmt.Sprintf("State:/Network/Service/taildeck-%x-search/DNS", id),
+	}, nil
 }
 
 // Set replaces the match domains with exactly names. Empty names removes the config.
@@ -95,6 +130,7 @@ func (s *Store) Set(names []string) error {
 	if err != nil {
 		return err
 	}
+	search := deriveSuffixes(clean)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.st == 0 {
@@ -105,10 +141,16 @@ func (s *Store) Set(names []string) error {
 		cnames[i] = C.CString(n)
 		defer C.free(unsafe.Pointer(cnames[i]))
 	}
-	ckey, csrv := C.CString(s.key), C.CString(Server)
+	csearch := make([]*C.char, len(search)+1) // +1 so &csearch[0] is valid when empty
+	for i, suf := range search {
+		csearch[i] = C.CString(suf)
+		defer C.free(unsafe.Pointer(csearch[i]))
+	}
+	ckey, cskey, csrv := C.CString(s.key), C.CString(s.searchKey), C.CString(Server)
 	defer C.free(unsafe.Pointer(ckey))
+	defer C.free(unsafe.Pointer(cskey))
 	defer C.free(unsafe.Pointer(csrv))
-	if rc := C.hd_set(s.st, ckey, csrv, C.int(Port), (**C.char)(unsafe.Pointer(&cnames[0])), C.int(len(clean))); rc != 0 {
+	if rc := C.hd_set(s.st, ckey, cskey, csrv, C.int(Port), (**C.char)(unsafe.Pointer(&cnames[0])), C.int(len(clean)), (**C.char)(unsafe.Pointer(&csearch[0])), C.int(len(search))); rc != 0 {
 		return fmt.Errorf("helperdns: set: %s", scErr(int(rc)))
 	}
 	return nil
@@ -121,9 +163,10 @@ func (s *Store) Close() {
 	if s.st == 0 {
 		return
 	}
-	ckey := C.CString(s.key)
+	ckey, cskey := C.CString(s.key), C.CString(s.searchKey)
 	defer C.free(unsafe.Pointer(ckey))
-	C.hd_close(s.st, ckey)
+	defer C.free(unsafe.Pointer(cskey))
+	C.hd_close(s.st, ckey, cskey)
 	s.st = 0
 }
 
@@ -142,6 +185,31 @@ func normalize(names []string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// isPrivateSearchSuffix returns true only for namespaces that won't shadow
+// unrelated public hosts when added as a supplemental search domain.
+func isPrivateSearchSuffix(s string) bool {
+	if s == "" || s == "local" || s == "localhost" || strings.HasSuffix(s, ".local") {
+		return false
+	}
+	return (strings.HasSuffix(s, ".ts.net") && strings.Count(s, ".") == 2) ||
+		strings.HasSuffix(s, ".internal") ||
+		s == "home.arpa" || strings.HasSuffix(s, ".home.arpa") ||
+		!strings.Contains(s, ".")
+}
+
+func deriveSuffixes(names []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0)
+	for _, n := range names {
+		if _, suf, ok := strings.Cut(n, "."); ok && isPrivateSearchSuffix(suf) && !seen[suf] {
+			seen[suf] = true
+			out = append(out, suf)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func ValidFQDN(n string) bool {

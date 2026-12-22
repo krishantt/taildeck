@@ -52,13 +52,13 @@ The **All** switch includes the native account. Quitting TailDeck stops only the
 
 One root-owned launchd helper configures a shared virtual interface and temporary split DNS for connected peers. The menu app runs a separate userspace Tailscale daemon for each managed profile. TCP forwarding runs under your user account. The helper releases the interface and DNS settings when the routing session closes. Reconnecting to an approved domain does not require another password.
 
-TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overlapping IPs reach the right network. Two managed profiles cannot advertise the same full name. Avoid conflicts with other VPNs using this range.
+TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overlapping IPs reach the right network. For unambiguous peer IPv4 addresses in `100.64.0.0/10` (excluding `100.100.100.100`), TailDeck also installs per-peer `/32` host routes so direct TCP connections work without affecting ISP CGNAT addresses or non-overlapping peers on the native Tailscale app. Private MagicDNS suffixes (`*.ts.net`, `*.internal`, `home.arpa`, and single-label suffixes such as `lan`) are also added as temporary search domains so short names work. Two managed profiles cannot advertise the same full name. Avoid conflicts with other VPNs using `198.19.0.0/16`.
 
 | Supported | Outside the current scope |
 | --- | --- |
-| TCP services using full device names | UDP applications, ICMP and subnet routes |
-| macOS system DNS | Short search names and apps that bypass system DNS |
-| Full peer names such as `nas.home.ts.net`, `db.work.internal` and `git.vpn.example.org` | Direct access to managed peers by their original IP |
+| TCP services using full names, short names (for private suffixes), or direct peer IPs | UDP applications, ICMP and subnet routes |
+| macOS system DNS and search domains | Short names for public-looking custom domains and apps that bypass system DNS |
+| Full peer names such as `nas.home.ts.net`, `db.work.internal` and `git.vpn.example.org` | Direct IP routing when two managed tailnets assign the same IP |
 
 ### Custom DNS domains
 

@@ -14,12 +14,82 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const socket = "/var/run/local.taildeck.helper.sock"
+
+var (_, tailscaleNet, _ = net.ParseCIDR("100.64.0.0/10"))
+
+const magicDNSIP = "100.100.100.100"
+
+type routeRequest struct {
+	Names []string `json:"names"`
+	IPs   []string `json:"ips,omitempty"`
+}
+
+func validatePeerIP(s string) error {
+	ip := net.ParseIP(s)
+	ip4 := ip.To4()
+	if ip4 == nil || ip4.String() != s || !tailscaleNet.Contains(ip4) || s == magicDNSIP || s == "100.64.0.0" || s == "100.127.255.255" {
+		return fmt.Errorf("invalid Tailscale peer IP: %q", s)
+	}
+	return nil
+}
+
+func parseRequest(data []byte) ([]string, []string, error) {
+	trimmed := strings.TrimSpace(string(data))
+	if strings.HasPrefix(trimmed, "[") {
+		var names []string
+		if json.Unmarshal(data, &names) != nil || len(names) == 0 || len(names) > 4096 {
+			return nil, nil, errors.New("invalid DNS request")
+		}
+		return names, nil, nil
+	}
+	var req routeRequest
+	if json.Unmarshal(data, &req) != nil || len(req.Names) == 0 || len(req.Names) > 4096 || len(req.IPs) > 4096 {
+		return nil, nil, errors.New("invalid route request")
+	}
+	seen := map[string]bool{}
+	ips := make([]string, 0, len(req.IPs))
+	for _, s := range req.IPs {
+		if err := validatePeerIP(s); err != nil {
+			return nil, nil, err
+		}
+		if !seen[s] {
+			seen[s] = true
+			ips = append(ips, s)
+		}
+	}
+	sort.Strings(ips)
+	return req.Names, ips, nil
+}
+
+func syncHostRoutes(ifname string, installed map[string]bool, desired []string) {
+	want := make(map[string]bool, len(desired))
+	for _, ip := range desired {
+		want[ip] = true
+	}
+	for ip := range installed {
+		if !want[ip] {
+			exec.Command("/sbin/route", "-n", "delete", "-host", ip, "-interface", ifname).Run()
+			delete(installed, ip)
+		}
+	}
+	for _, ip := range desired {
+		if installed[ip] {
+			continue
+		}
+		if out, err := exec.Command("/sbin/route", "-n", "add", "-host", ip, "-interface", ifname).CombinedOutput(); err != nil {
+			log.Printf("skipping host route %s on %s: %v (%s)", ip, ifname, err, strings.TrimSpace(string(out)))
+			continue
+		}
+		installed[ip] = true
+	}
+}
 
 func allowed(name string, extra []string) bool {
 	labels := strings.Split(name, ".")
@@ -45,20 +115,27 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 	scan := bufio.NewScanner(c)
 	scan.Buffer(nil, 512*1024)
 	var device tun.Device
+	var ifname string
 	var last []string
+	installed := map[string]bool{}
 	store, e := helperdns.New()
 	if e != nil {
 		return e
 	}
 	defer store.Close()
+	defer func() {
+		if ifname != "" {
+			syncHostRoutes(ifname, installed, nil)
+		}
+	}()
 	for {
 		c.SetDeadline(time.Now().Add(90 * time.Second))
 		if !scan.Scan() {
 			return scan.Err()
 		}
-		var names []string
-		if json.Unmarshal(scan.Bytes(), &names) != nil || len(names) == 0 || len(names) > 4096 {
-			return errors.New("invalid DNS request")
+		names, ips, err := parseRequest(scan.Bytes())
+		if err != nil {
+			return err
 		}
 		approved, err := approvals(approvalPath(uid))
 		if err != nil {
@@ -81,14 +158,14 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 				for range device.Events() {
 				}
 			}()
-			name, e := device.Name()
+			ifname, e = device.Name()
 			if e != nil {
 				return e
 			}
-			if e = exec.Command("/sbin/ifconfig", name, "198.19.255.254", "198.19.255.253", "up").Run(); e != nil {
+			if e = exec.Command("/sbin/ifconfig", ifname, "198.19.255.254", "198.19.255.253", "up").Run(); e != nil {
 				return fmt.Errorf("configure interface: %w", e)
 			}
-			if e = exec.Command("/sbin/route", "-n", "add", "-net", "198.19.0.0/16", "-interface", name).Run(); e != nil {
+			if e = exec.Command("/sbin/route", "-n", "add", "-net", "198.19.0.0/16", "-interface", ifname).Run(); e != nil {
 				return fmt.Errorf("route unavailable: %w", e)
 			}
 		}
@@ -98,6 +175,7 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 			}
 			last = names
 		}
+		syncHostRoutes(ifname, installed, ips)
 		if fresh {
 			_, _, e = c.WriteMsgUnix([]byte{1}, unix.UnixRights(int(device.File().Fd())), nil)
 		} else {

@@ -19,3 +19,22 @@ func TestNormalize(t *testing.T) {
 		}
 	}
 }
+
+func TestDeriveSuffixes(t *testing.T) {
+	got := deriveSuffixes([]string{
+		"nas.work.internal",
+		"box.home.ts.net",
+		"api.work.internal",
+		"razako.home.ts.net",
+		"git.vpn.example.org", // public-looking custom domain must not shadow non-peer subdomains
+		"cam.home.arpa",
+		"tv.lan",
+	})
+	want := []string{"home.arpa", "home.ts.net", "lan", "work.internal"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if len(deriveSuffixes(nil)) != 0 {
+		t.Fatal("expected empty suffixes")
+	}
+}

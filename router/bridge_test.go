@@ -67,28 +67,36 @@ func addr(ip string, port int) tcpip.FullAddress {
 	return tcpip.FullAddress{Addr: tcpip.AddrFromSlice(net.ParseIP(ip).To4()), Port: uint16(port)}
 }
 
-// fakeSocks accepts one SOCKS5 CONNECT, records the target and echoes data.
+// fakeSocks accepts SOCKS5 CONNECT requests, records each target and echoes data.
 func fakeSocks(t *testing.T) (int, chan string) {
 	l, e := net.Listen("tcp", "127.0.0.1:0")
 	if e != nil {
 		t.Fatal(e)
 	}
 	t.Cleanup(func() { l.Close() })
-	got := make(chan string, 1)
+	got := make(chan string, 4)
 	go func() {
-		c, e := l.Accept()
-		if e != nil {
-			return
+		for {
+			c, e := l.Accept()
+			if e != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				b := make([]byte, 3)
+				if _, err := io.ReadFull(c, b); err != nil {
+					return
+				}
+				c.Write([]byte{5, 0})
+				h := make([]byte, 10) // ver cmd rsv atyp=1 ip4 port
+				if _, err := io.ReadFull(c, h); err != nil {
+					return
+				}
+				got <- net.IP(h[4:8]).String() + ":" + strconv.Itoa(int(binary.BigEndian.Uint16(h[8:])))
+				c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+				io.Copy(c, c)
+			}(c)
 		}
-		defer c.Close()
-		b := make([]byte, 3)
-		io.ReadFull(c, b)
-		c.Write([]byte{5, 0})
-		h := make([]byte, 10) // ver cmd rsv atyp=1 ip4 port
-		io.ReadFull(c, h)
-		got <- net.IP(h[4:8]).String() + ":" + strconv.Itoa(int(binary.BigEndian.Uint16(h[8:])))
-		c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
-		io.Copy(c, c)
 	}()
 	return l.Addr().(*net.TCPAddr).Port, got
 }
@@ -151,6 +159,21 @@ func TestBridge(t *testing.T) {
 		t.Fatal("socks target", g)
 	}
 	x.Close()
+
+	// Direct Tailscale IP (100.64.0.7) without going through 198.19.x.x DNS.
+	d, e := gonet.DialTCP(s, addr("100.64.0.7", 9090), ipv4.ProtocolNumber)
+	if e != nil {
+		t.Fatal("direct ip dial:", e)
+	}
+	d.SetDeadline(time.Now().Add(5 * time.Second))
+	d.Write([]byte("pong"))
+	if _, e := io.ReadFull(d, b[:4]); e != nil || string(b[:4]) != "pong" {
+		t.Fatal("direct echo", e)
+	}
+	if g := <-got; g != "100.64.0.7:9090" {
+		t.Fatal("direct socks target", g)
+	}
+	d.Close()
 
 	done := make(chan int)
 	go func() { done <- read(b) }()

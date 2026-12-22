@@ -47,7 +47,11 @@ func runClient() error {
 		sort.Strings(names)
 		rt.update(m)
 		c.SetDeadline(time.Now().Add(8 * time.Second))
-		if e = json.NewEncoder(c).Encode(names); e != nil {
+		req := struct {
+			Names []string `json:"names"`
+			IPs   []string `json:"ips,omitempty"`
+		}{Names: names, IPs: rt.directIPs()}
+		if e = json.NewEncoder(c).Encode(req); e != nil {
 			return e
 		}
 		b, oob := make([]byte, 1), make([]byte, 128)
