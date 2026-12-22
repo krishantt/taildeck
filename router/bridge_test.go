@@ -175,6 +175,7 @@ func TestBridge(t *testing.T) {
 	}
 	d.Close()
 
+	checkUDPBridge(t, s, ip)
 	done := make(chan int)
 	go func() { done <- read(b) }()
 	stop()
@@ -189,4 +190,114 @@ func TestBridge(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("read did not unblock on stop")
 	}
+}
+
+// fakeUDPRelay tags each response to identify the selected profile.
+func fakeUDPRelay(t *testing.T, tag byte) (int, chan struct{}) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	closed := make(chan struct{}, 4)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				var b [10]byte
+				c.SetDeadline(time.Now().Add(10 * time.Second))
+				if _, err := io.ReadFull(c, b[:3]); err != nil {
+					return
+				}
+				c.Write([]byte{5, 0})
+				if _, err := io.ReadFull(c, b[:]); err != nil || b[1] != 3 {
+					return
+				}
+				u, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+				if err != nil {
+					return
+				}
+				defer u.Close()
+				c.Write(binary.BigEndian.AppendUint16([]byte{5, 0, 0, 1, 127, 0, 0, 1}, uint16(u.LocalAddr().(*net.UDPAddr).Port)))
+				go func() {
+					buf := make([]byte, 8192)
+					for {
+						n, src, err := u.ReadFromUDP(buf)
+						if err != nil {
+							return
+						}
+						if n < 10 || net.IP(buf[4:8]).String() != "100.64.0.7" || binary.BigEndian.Uint16(buf[8:]) != 443 {
+							return
+						}
+						buf[2] = 1
+						u.WriteToUDP(buf[:n], src) // fragment must be ignored
+						buf[2] = 0
+						buf[7] = 8
+						u.WriteToUDP(buf[:n], src) // wrong peer
+						buf[7] = 7
+						u.WriteToUDP(append(buf[:n], tag), src)
+					}
+				}()
+				io.Copy(io.Discard, c)
+				closed <- struct{}{}
+			}()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port, closed
+}
+
+func checkUDPBridge(t *testing.T, s *stack.Stack, homeIP string) {
+	a, closedA := fakeUDPRelay(t, 'A')
+	b, closedB := fakeUDPRelay(t, 'B')
+	home := target{"100.64.0.7", a}
+	work := target{"100.64.0.7", b}
+	dial := func(ip string) net.Conn {
+		dst := addr(ip, 443)
+		c, err := gonet.DialUDP(s, nil, &dst, ipv4.ProtocolNumber)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	echo := func(c net.Conn, payload, tag string) {
+		c.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := c.Write([]byte(payload)); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, 1500)
+		n, err := c.Read(buf)
+		if err != nil || string(buf[:n]) != payload+tag {
+			t.Fatalf("UDP %s: %q %v", tag, buf[:n], err)
+		}
+	}
+	waitClosed := func(ch chan struct{}) {
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("UDP association still open")
+		}
+	}
+	rt.update(map[string]target{"nas.home.ts.net": home})
+	echo(dial(home.IP), "direct", "A")
+	both := map[string]target{"nas.home.ts.net": home, "nas.work.ts.net": work}
+	rt.update(both)
+	waitClosed(closedA)
+	rt.RLock()
+	workIP := rt.names["nas.work.ts.net."]
+	rt.RUnlock()
+	first, second := dial(homeIP), dial(workIP)
+	echo(first, string(make([]byte, 1200)), "A")
+	echo(second, "second", "B")
+	rt.update(both)
+	echo(first, "again", "A")
+	rt.update(map[string]target{"nas.work.ts.net": work})
+	waitClosed(closedA)
+	echo(second, "still here", "B")
+	rt.update(nil)
+	waitClosed(closedB)
 }

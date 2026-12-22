@@ -49,6 +49,7 @@ type router struct {
 	routes map[string]target
 	direct map[string]target
 	ids    map[string]string
+	flows  map[*udpFlow]struct{}
 }
 
 func (r *router) update(m map[string]target) { r.updateWithAliases(m, nil) }
@@ -80,6 +81,11 @@ func (r *router) updateWithAliases(m map[string]target, aliases map[string]strin
 			} else {
 				r.direct[t.IP] = t
 			}
+		}
+	}
+	for f := range r.flows {
+		if t, ok := r.lookup(f.local); !ok || t != f.target {
+			f.cancel()
 		}
 	}
 	for alias, name := range aliases {
@@ -130,7 +136,11 @@ func (r *router) reply(b []byte) []byte {
 
 func (r *router) HandleUDP(c adapter.UDPConn) {
 	id := c.ID()
-	if id.LocalAddress.String() != dnsIP || id.LocalPort != 53 {
+	if id.LocalAddress.String() != dnsIP {
+		r.forwardUDP(c)
+		return
+	}
+	if id.LocalPort != 53 {
 		c.Close()
 		return
 	}
@@ -181,10 +191,7 @@ func (r *router) HandleTCP(c adapter.TCPConn) {
 			return
 		}
 		r.RLock()
-		t, ok := r.routes[local]
-		if !ok {
-			t, ok = r.direct[local]
-		}
+		t, ok := r.lookup(local)
 		r.RUnlock()
 		if !ok {
 			return
@@ -296,6 +303,7 @@ func stop() {
 	mu.Unlock()
 	if p != nil {
 		close(p.done)
+		rt.update(nil)
 		p.stack.Close()
 		p.stack.Wait()
 	}
