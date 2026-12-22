@@ -215,9 +215,9 @@ final class Deck: ObservableObject {
       return
     }
     do {
-      var port = Int.random(in: 20000...55000)
+      var port = Int.random(in: socksPortRange)
       while sessions.values.contains(where: { $0.port == port }) {
-        port = Int.random(in: 20000...55000)
+        port = Int.random(in: socksPortRange)
       }
       let session = try Session(profile, port: port)
       sessions[profile.id] = session

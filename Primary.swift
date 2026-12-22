@@ -1,5 +1,7 @@
 import Foundation
 
+let socksPortRange = 20000...49151
+
 struct Primary: Decodable {
   struct Network: Decodable {
     let Name: String

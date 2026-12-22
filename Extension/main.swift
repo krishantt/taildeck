@@ -124,7 +124,7 @@ struct Route: Decodable {
   let Port: Int
   var valid: Bool {
     var addr = in_addr()
-    return (20000...55000).contains(Port) && inet_pton(AF_INET, IP, &addr) == 1
+    return socksPortRange.contains(Port) && inet_pton(AF_INET, IP, &addr) == 1
       && (UInt32(bigEndian: addr.s_addr) & 0xffc0_0000) == 0x6440_0000
   }
 }
