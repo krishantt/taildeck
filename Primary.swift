@@ -183,3 +183,39 @@ func connectionLabel(_ state: String) -> String {
   default: return "Checking connection…"
   }
 }
+
+struct RefreshHealth {
+  private(set) var lastSuccess: Date?
+  private var failures = 0
+  var stale: Bool { failures >= 3 }
+  mutating func record(_ success: Bool) {
+    if success { lastSuccess = Date() }
+    failures = success ? 0 : failures + 1
+  }
+}
+
+func portAvailable(_ port: Int) -> Bool {
+  let fd = socket(AF_INET, SOCK_STREAM, 0)
+  guard fd >= 0 else { return false }
+  defer { close(fd) }
+  var address = sockaddr_in()
+  address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+  address.sin_family = sa_family_t(AF_INET)
+  address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+  address.sin_port = UInt16(port).bigEndian
+  return withUnsafePointer(to: &address) {
+    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+      Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+    }
+  }
+}
+
+func availablePort(excluding reserved: Set<Int>, candidate: () -> Int = {
+  Int.random(in: socksPortRange)
+}) throws -> Int {
+  for _ in 0..<16 {
+    let port = candidate()
+    if !reserved.contains(port), portAvailable(port) { return port }
+  }
+  throw POSIXError(.EADDRINUSE)
+}

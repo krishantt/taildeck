@@ -39,8 +39,10 @@ func process(_ name: String, _ args: [String]) -> Process {
   return p
 }
 final class Session {
-  let daemon: Process
-  let port: Int
+  var daemon: Process?
+  var port = 0
+  var health = RefreshHealth()
+  var attempts = 0
   let socket: String
   var login: Process?
   var message = "Starting…"
@@ -50,21 +52,25 @@ final class Session {
   var pendingSuffix: String?
   var polling = false
   var openLogin = false
-  init(_ profile: Profile, port: Int) throws {
-    self.port = port
+  init(_ profile: Profile) throws {
     let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
       ".taildeck/" + profile.id.uuidString)
     try FileManager.default.createDirectory(
       at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     socket = dir.path + "/sock"
-    try Self.stopExistingDaemons(socket: socket)
-    daemon = process(
+  }
+  func launch(excluding reserved: Set<Int>) throws {
+    attempts += 1
+    port = try availablePort(excluding: reserved)
+    let dir = URL(fileURLWithPath: socket).deletingLastPathComponent()
+    let daemon = process(
       "tailscaled",
       [
         "--socket=" + socket, "--statedir=" + dir.path, "--tun=userspace-networking",
         "--socks5-server=127.0.0.1:\(port)", "--no-logs-no-support",
       ])
     try daemon.run()
+    self.daemon = daemon
   }
   private static func matchingDaemons(socket: String) throws -> [pid_t] {
     let ps = Process()
@@ -93,7 +99,7 @@ final class Session {
         return pid
       }
   }
-  private static func stopExistingDaemons(socket: String) throws {
+  static func stopExistingDaemons(socket: String) throws {
     for pid in try matchingDaemons(socket: socket) {
       guard kill(pid, SIGTERM) == 0 || errno == ESRCH else {
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
@@ -119,7 +125,7 @@ final class Session {
   }
   func stop() {
     if let login, login.isRunning { login.terminate() }
-    if daemon.isRunning { daemon.terminate() }
+    if let daemon, daemon.isRunning { daemon.terminate() }
   }
 }
 final class Deck: ObservableObject {
@@ -154,6 +160,7 @@ final class Deck: ObservableObject {
     hasRows && (primary == nil || online)
       && extras.filter { !matchesPrimary($0) }.allSatisfy { sessions[$0.id]?.connected == true }
   }
+  private var cleanupQueues: [UUID: DispatchQueue] = [:]
   var saved: [UUID: String] = [:]
   var extras: [Profile] { profiles }
   func matchesPrimary(_ profile: Profile) -> Bool {
@@ -306,12 +313,24 @@ final class Deck: ObservableObject {
     resumeProfiles.insert(profile.id)
     saveResumeProfiles()
     do {
-      var port = Int.random(in: socksPortRange)
-      while sessions.values.contains(where: { $0.port == port }) {
-        port = Int.random(in: socksPortRange)
-      }
-      let session = try Session(profile, port: port)
+      let session = try Session(profile)
       sessions[profile.id] = session
+      let queue = cleanupQueues[profile.id] ?? DispatchQueue(label: "taildeck.cleanup." + profile.id.uuidString)
+      cleanupQueues[profile.id] = queue
+      queue.async {
+        let result = Result { try Session.stopExistingDaemons(socket: session.socket) }
+        DispatchQueue.main.async {
+          guard self.sessions[profile.id] === session else { return }
+          self.cleanupQueues[profile.id] = nil
+          self.launch(profile, session, after: result)
+        }
+      }
+    } catch { self.error = error.localizedDescription }
+  }
+  private func launch(_ profile: Profile, _ session: Session, after cleanup: Result<Void, Error>) {
+    do {
+      try cleanup.get()
+      try session.launch(excluding: Set(sessions.values.map(\.port)))
       DispatchQueue.global().async {
         for _ in 0..<40 {
           if FileManager.default.fileExists(atPath: session.socket) { break }
@@ -321,7 +340,10 @@ final class Deck: ObservableObject {
           if self.sessions[profile.id] === session { self.refresh(only: profile.id) }
         }
       }
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      toggle(profile, false)
+      self.error = error.localizedDescription
+    }
   }
   func stopAll(preserveResume: Bool = false) {
     if !preserveResume {
@@ -346,7 +368,12 @@ final class Deck: ObservableObject {
     if id == nil { checkNative() }
     for profile in profiles where id == nil || id == profile.id {
       guard let s = sessions[profile.id], !s.polling else { continue }
-      guard s.daemon.isRunning else {
+      guard let daemon = s.daemon else { continue }
+      guard daemon.isRunning else {
+        if s.health.lastSuccess == nil, s.attempts < 3, !portAvailable(s.port) {
+          launch(profile, s, after: .success(()))
+          continue
+        }
         toggle(profile, false)
         error = "Couldn’t start " + profile.name + ". Try connecting again."
         continue
@@ -372,6 +399,7 @@ final class Deck: ObservableObject {
           s.polling = false
           guard self.sessions[profile.id] === s else { return }
           self.objectWillChange.send()
+          s.health.record(status != nil)
           guard let status else {
             return
           }
@@ -807,13 +835,14 @@ struct Panel: View {
         HStack {
           Image(systemName: expanded == p.id ? "chevron.down" : "chevron.right").font(.caption)
             .frame(width: 12)
-          Circle().fill(s == nil ? Color.secondary : s?.message == "Connected" ? .green : .orange)
+          Circle().fill(s == nil ? Color.secondary : s?.message == "Connected" && s?.health.stale == false ? .green : .orange)
             .frame(width: 9, height: 9)
           VStack(alignment: .leading) {
             Text(p.title).font(.body.weight(.medium)).lineLimit(1)
             Text(
               deck.matchesPrimary(p)
                 ? "Same as Primary"
+                : s?.health.stale == true ? "Status out of date"
                 : s?.message == "Connected" && !deck.ready ? "Starting routing" : s?.message ?? "Off"
             )
             .font(.callout).foregroundStyle(.secondary)
@@ -843,6 +872,10 @@ struct Panel: View {
       VStack(alignment: .leading, spacing: 8) {
         Text(p.server.isEmpty ? "Tailscale" : p.server).font(.caption).foregroundStyle(.secondary)
         if let s {
+          if let last = s.health.lastSuccess {
+            Text("Last checked \(last.formatted(date: .abbreviated, time: .standard))")
+              .font(.caption).foregroundStyle(.secondary)
+          }
           ForEach(s.peers.keys.sorted(), id: \.self) { name in
             if let ip = s.peers[name] {
               deviceRow(

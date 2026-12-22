@@ -4,6 +4,38 @@ import Foundation
   static func main() throws {
     precondition(socksPortRange.lowerBound == 20000 && socksPortRange.upperBound == 49151)
     precondition(socksPortRange.contains(49151) && !socksPortRange.contains(49152))
+    var health = RefreshHealth()
+    health.record(true)
+    let checked = health.lastSuccess
+    health.record(false)
+    health.record(false)
+    precondition(!health.stale)
+    health.record(false)
+    precondition(health.stale && health.lastSuccess == checked && checked != nil)
+    health.record(true)
+    precondition(!health.stale)
+
+    let busy = try availablePort(excluding: [])
+    let listener = socket(AF_INET, SOCK_STREAM, 0)
+    defer { close(listener) }
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_port = UInt16(busy).bigEndian
+    let bound = withUnsafePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        Darwin.bind(listener, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+      }
+    }
+    precondition(bound == 0 && listen(listener, 1) == 0)
+    let free = try availablePort(excluding: [busy])
+    var candidates = [busy, free]
+    let chosen = try availablePort(excluding: []) { candidates.removeFirst() }
+    precondition(chosen == free)
+    do {
+      _ = try availablePort(excluding: []) { busy }
+      preconditionFailure("Expected bounded retries")
+    } catch POSIXError.EADDRINUSE {}
     for state in ["NoState", "Starting", ""] { precondition(connectionLabel(state) == "Starting…") }
     precondition(connectionLabel("Running") == "Connected")
     precondition(connectionLabel("UnknownState") == "Checking connection…")
