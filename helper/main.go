@@ -187,6 +187,12 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 	}
 }
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--validate-suffix" {
+		if validateSuffix(os.Args[2]) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if os.Getuid() != 0 || len(os.Args) < 2 {
 		log.Fatal("expected launchd service with owner UID")
 	}

@@ -14,9 +14,9 @@ if [[ ${1:-} == --uninstall ]]; then
 fi
 uid=${SUDO_UID:-$(stat -f %u /dev/console)}
 [[ $uid =~ ^[0-9]+$ && $uid -ge 500 ]]
-for domain in "$@"; do [[ $domain =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]] || exit 1;done
 sourcebin=build/release/np.com.krishant.taildeck.helper
 codesign --verify --strict "$sourcebin"
+for domain in "$@"; do "$sourcebin" --validate-suffix "$domain" || exit 1; done
 launchctl bootout system/$label 2>/dev/null || true
 install -o root -g wheel -m 755 "$sourcebin" "$tool"
 tmp=$(mktemp /Library/LaunchDaemons/.taildeck.XXXXXX)

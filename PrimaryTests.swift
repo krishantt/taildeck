@@ -21,7 +21,11 @@ import Foundation
     for invalid in ["", ".", "a..b", "*.example.org", "a.b..", "a.b;id", "localhost"] {
       precondition(DNSTrust.suffix(invalid) == nil)
     }
+    for invalid in ["arpa", "in-addr.arpa"] {
+      precondition(DNSTrust.suffix(invalid) == nil)
+    }
     precondition(DNSTrust.suffix("lan") == "lan")
+    precondition(DNSTrust.suffix("home.arpa") == "home.arpa")
     let zone = "vpn.example.com"
     precondition(DNSTrust.builtIn("home.ts.net") && DNSTrust.builtIn("home.internal"))
     precondition(

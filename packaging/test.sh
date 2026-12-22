@@ -29,11 +29,20 @@ codesign --verify --strict --deep "$d/o/Applications/TailDeck.app"
 codesign --verify --strict "$d/o/Library/PrivilegedHelperTools/np.com.krishant.taildeck.helper"
 cmp -s packaging/uninstall.sh "$d/o/Library/PrivilegedHelperTools/np.com.krishant.taildeck.uninstall" || fail uninstall
 # Suffix carry-over: run postinstall's plist-parsing block against both new and legacy plists.
-printf '<plist version="1.0"><dict><key>ProgramArguments</key><array><string>/x</string><string>501</string><string>vpn.example.org</string><string>Bad;x</string></array></dict></plist>' >"$d/old.plist"
+# Suffix validation and carry-over use the helper's authoritative policy.
+helper=$d/o/Library/PrivilegedHelperTools/np.com.krishant.taildeck.helper
+"$helper" --validate-suffix lan || fail "private suffix rejected"
+if "$helper" --validate-suffix arpa; then fail "invalid suffix accepted"; fi
+printf '<plist version="1.0"><dict><key>ProgramArguments</key><array><string>/x</string><string>501</string><string>vpn.example.org</string><string>lan</string><string>arpa</string><string>Bad;x</string></array></dict></plist>' >"$d/old.plist"
 # shellcheck disable=SC2016 # literal code for parse.sh
-{ grep '^domain_re=' packaging/scripts/postinstall; sed -n '/^source_plist=/,/^$/p' packaging/scripts/postinstall; echo 'echo "$olduid ${suffixes[*]}"'; } >"$d/parse.sh"
-[[ $(plist=$d/old.plist legacy_plist=$d/missing.plist bash -eu "$d/parse.sh" 2>/dev/null) == "501 vpn.example.org" ]] || fail "suffix carry-over"
-[[ $(plist=$d/missing.plist legacy_plist=$d/old.plist bash -eu "$d/parse.sh" 2>/dev/null) == "501 vpn.example.org" ]] || fail "legacy suffix carry-over"
+{
+  echo "tool='$helper'"
+  sed -n '/^suffix_is_valid()/p' packaging/scripts/postinstall
+  sed -n '/^source_plist=/,/^$/p' packaging/scripts/postinstall
+  echo 'echo "$olduid ${suffixes[*]}"'
+} >"$d/parse.sh"
+[[ $(plist=$d/old.plist legacy_plist=$d/missing.plist bash -eu "$d/parse.sh" 2>/dev/null) == "501 vpn.example.org lan" ]] || fail "suffix carry-over"
+[[ $(plist=$d/missing.plist legacy_plist=$d/old.plist bash -eu "$d/parse.sh" 2>/dev/null) == "501 vpn.example.org lan" ]] || fail "legacy suffix carry-over"
 # shellcheck disable=SC2016 # literal pattern in postinstall
 grep -q 'legacy_dns=${dns_dir:-/var/db}/local.taildeck.dns-\$uid.json' packaging/scripts/postinstall || fail "dns migration missing"
 echo "packaging tests passed"

@@ -9,7 +9,8 @@ tool=/Library/PrivilegedHelperTools/$label
 uninstall=/Library/PrivilegedHelperTools/np.com.krishant.taildeck.uninstall
 plist=/Library/LaunchDaemons/$label.plist
 legacy_plist=/Library/LaunchDaemons/$legacy_label.plist
-domain_re='^[a-z0-9-]+(\.[a-z0-9-]+)+$'
+codesign --verify --strict "$tool"
+suffix_is_valid() { "$tool" --validate-suffix "$1" >/dev/null 2>&1; }
 
 source_plist=$plist
 if [[ ! -f $source_plist && -f $legacy_plist ]]; then source_plist=$legacy_plist; fi
@@ -18,7 +19,7 @@ if [[ -f $source_plist && ! -L $source_plist ]]; then
   olduid=$(plutil -extract ProgramArguments.1 raw "$source_plist" 2>/dev/null || true)
   i=2
   while arg=$(plutil -extract "ProgramArguments.$i" raw "$source_plist" 2>/dev/null); do
-    if [[ $arg =~ $domain_re ]]; then suffixes+=("$arg"); else echo "dropping invalid suffix: $arg" >&2; fi
+    if suffix_is_valid "$arg"; then suffixes+=("$arg"); else echo "dropping invalid suffix: $arg" >&2; fi
     i=$((i + 1))
   done
 fi
@@ -37,7 +38,6 @@ fi
 
 chown root:wheel "$tool" "$uninstall"
 chmod 755 "$tool" "$uninstall"
-codesign --verify --strict "$tool"
 
 tmp=$(mktemp /Library/LaunchDaemons/.taildeck.XXXXXX)
 trap 'rm -f "$tmp"' EXIT

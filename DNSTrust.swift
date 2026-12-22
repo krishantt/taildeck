@@ -6,7 +6,9 @@ enum DNSTrust {
     if raw.last == "." { raw.removeLast() }
     let name = raw.lowercased()
     guard !name.hasPrefix("."), !name.hasSuffix("."), name.utf8.count <= 251,
-      name != "localhost", name != "local", !name.hasSuffix(".local"),
+      name != "localhost", name != "local", name != "arpa",
+      !name.hasSuffix(".local"),
+      !name.hasSuffix(".arpa") || name == "home.arpa" || name.hasSuffix(".home.arpa"),
       magicName("x." + name, suffix: nil) == "x." + name
     else { return nil }
     return name
@@ -47,6 +49,16 @@ enum DNSTrust {
   static func approve(_ domain: String) -> Bool {
     guard suffix(domain) == domain else { return false }
     if installed().contains(domain) { return true }
+    let validator = Process()
+    validator.executableURL = URL(
+      fileURLWithPath: "/Library/PrivilegedHelperTools/np.com.krishant.taildeck.helper")
+    validator.arguments = ["--validate-suffix", domain]
+    validator.standardError = FileHandle.nullDevice
+    do {
+      try validator.run()
+      validator.waitUntilExit()
+    } catch { return false }
+    guard validator.terminationStatus == 0 else { return false }
     // Pass the suffix as an argument, never as AppleScript or shell source.
     let script = """
       on run argv
