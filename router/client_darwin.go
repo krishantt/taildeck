@@ -13,7 +13,7 @@ import (
 )
 
 func runClient() error {
-	c, e := net.DialUnix("unix", nil, &net.UnixAddr{Name: "/var/run/local.taildeck.helper.sock", Net: "unix"})
+	c, e := net.DialUnix("unix", nil, &net.UnixAddr{Name: "/var/run/np.com.krishant.taildeck.helper.sock", Net: "unix"})
 	if e != nil {
 		return errors.New("Routing helper unavailable. Install the Taildeck helper.")
 	}

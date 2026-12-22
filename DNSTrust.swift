@@ -18,13 +18,18 @@ enum DNSTrust {
   }
 
   static func installed() -> Set<String> {
-    let file = URL(fileURLWithPath: "/var/db/local.taildeck.dns-\(getuid()).json")
+    let uid = getuid()
+    let primary = URL(fileURLWithPath: "/var/db/np.com.krishant.taildeck.dns-\(uid).json")
+    let fallback = URL(fileURLWithPath: "/var/db/local.taildeck.dns-\(uid).json")
+    let file = FileManager.default.fileExists(atPath: primary.path) ? primary : fallback
     let domains = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: file))) ?? []
     return Set(domains)
   }
 
   static func legacy() -> Set<String> {
-    let file = URL(fileURLWithPath: "/Library/LaunchDaemons/local.taildeck.helper.plist")
+    let primary = URL(fileURLWithPath: "/Library/LaunchDaemons/np.com.krishant.taildeck.helper.plist")
+    let fallback = URL(fileURLWithPath: "/Library/LaunchDaemons/local.taildeck.helper.plist")
+    let file = FileManager.default.fileExists(atPath: primary.path) ? primary : fallback
     guard let data = try? Data(contentsOf: file),
       let plist = try? PropertyListSerialization.propertyList(from: data, format: nil)
         as? [String: Any],
@@ -47,7 +52,7 @@ enum DNSTrust {
       on run argv
         set zone to item 1 of argv
         set ownerID to item 2 of argv
-        do shell script ("/Library/PrivilegedHelperTools/local.taildeck.helper --approve " & quoted form of ownerID & " " & quoted form of zone) with administrator privileges with prompt ("Allow TailDeck to route device names under " & zone & " for this Mac user.")
+        do shell script ("/Library/PrivilegedHelperTools/np.com.krishant.taildeck.helper --approve " & quoted form of ownerID & " " & quoted form of zone) with administrator privileges with prompt ("Allow TailDeck to route device names under " & zone & " for this Mac user.")
       end run
       """
     let p = Process()

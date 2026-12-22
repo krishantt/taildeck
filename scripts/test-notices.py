@@ -7,7 +7,7 @@ from pathlib import Path
 
 repo = Path(__file__).resolve().parent.parent
 app = repo / "build/release/TailDeck.app/Contents/MacOS"
-binaries = sys.argv[1:] or [app / "router", app / "tailscale", app / "tailscaled", repo / "build/release/local.taildeck.helper"]
+binaries = sys.argv[1:] or [app / "router", app / "tailscale", app / "tailscaled", repo / "build/release/np.com.krishant.taildeck.helper"]
 
 with tempfile.TemporaryDirectory() as tmp:
     out = Path(tmp) / "notices.txt"

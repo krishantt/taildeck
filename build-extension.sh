@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 app=build/ne/Taildeck.app/Contents
-ext="$app/Library/SystemExtensions/local.taildeck.app.tunnel.systemextension/Contents"
+ext="$app/Library/SystemExtensions/np.com.krishant.taildeck.tunnel.systemextension/Contents"
 mkdir -p "$ext/MacOS"
 rm -f "$app/embedded.provisionprofile" "$ext/embedded.provisionprofile"
 mkdir -p "$app/MacOS" "$app/Resources"

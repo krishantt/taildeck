@@ -70,7 +70,10 @@ final class Session {
 final class Deck: ObservableObject {
   @Published var profiles =
     (try? JSONDecoder().decode(
-      [Profile].self, from: UserDefaults.standard.data(forKey: "profiles") ?? Data())) ?? []
+      [Profile].self,
+      from: loadProfilesData(
+        standard: .standard, legacy: UserDefaults(suiteName: "local.taildeck.app")) ?? Data()))
+    ?? []
   {
     didSet {
       UserDefaults.standard.set(try? JSONEncoder().encode(profiles), forKey: "profiles")

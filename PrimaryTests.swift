@@ -60,12 +60,29 @@ import Foundation
     precondition(off.addresses.isEmpty && off.command(true) == ["up"])
     let ip = try decode(fixture.replacingOccurrences(of: "true", with: "false"))
     precondition(ip.addresses == ["100.64.0.1"])
+    let suiteA = "np.com.krishant.taildeck.test.\(UUID().uuidString)"
+    let suiteB = "np.com.krishant.taildeck.test.\(UUID().uuidString)"
+    let std = UserDefaults(suiteName: suiteA)!
+    let old = UserDefaults(suiteName: suiteB)!
+    defer {
+      std.removePersistentDomain(forName: suiteA)
+      old.removePersistentDomain(forName: suiteB)
+    }
+    let sample = Data("[{\"name\":\"tailnet-1\"}]".utf8)
+    old.set(sample, forKey: "profiles")
+    precondition(loadProfilesData(standard: std, legacy: old) == sample)
+    precondition(std.data(forKey: "profiles") == sample)
+    let newer = Data("[{\"name\":\"tailnet-2\"}]".utf8)
+    std.set(newer, forKey: "profiles")
+    precondition(loadProfilesData(standard: std, legacy: old) == newer)
     if CommandLine.arguments.contains("--live") {
       let native = try JSONDecoder().decode(Primary.self, from: Primary.run())
       print(native.BackendState, native.addresses.count, "native peers")
       struct Existing: Decodable { let id: UUID }
       let data =
-        UserDefaults(suiteName: "local.taildeck.app")?.data(forKey: "profiles") ?? Data("[]".utf8)
+        UserDefaults(suiteName: "np.com.krishant.taildeck")?.data(forKey: "profiles")
+        ?? UserDefaults(suiteName: "local.taildeck.app")?.data(forKey: "profiles")
+        ?? Data("[]".utf8)
       let profiles = try JSONDecoder().decode([Existing].self, from: data)
       let matches = profiles.compactMap { savedSuffix($0.id) }.filter {
         $0 == native.CurrentTailnet?.MagicDNSSuffix

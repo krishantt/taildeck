@@ -8,7 +8,7 @@ final class Tunnel {
   private var sent: Data?
   private var last = Date.distantPast
   private var failed = false
-  private let writer = DispatchQueue(label: "local.taildeck.routes")
+  private let writer = DispatchQueue(label: "np.com.krishant.taildeck.routes")
   func retry() {
     failed = false
     apply(desired)

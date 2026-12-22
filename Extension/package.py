@@ -1,7 +1,7 @@
 """Prepare bundles, checking supplied Apple provisioning profiles before signing."""
 import os, pathlib, plistlib, shutil, subprocess, sys
 root=pathlib.Path("build/ne/Taildeck.app/Contents")
-base="local.taildeck.app"
+base="np.com.krishant.taildeck"
 provider=base+".tunnel"
 team=os.getenv("TEAM_ID","TEAMID")
 group=team+"."+base+".shared"

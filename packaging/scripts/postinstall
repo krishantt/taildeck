@@ -3,16 +3,21 @@
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 [[ ${3:-/} == / ]] || exit 1
-label=local.taildeck.helper
+label=np.com.krishant.taildeck.helper
+legacy_label=local.taildeck.helper
 tool=/Library/PrivilegedHelperTools/$label
+uninstall=/Library/PrivilegedHelperTools/np.com.krishant.taildeck.uninstall
 plist=/Library/LaunchDaemons/$label.plist
+legacy_plist=/Library/LaunchDaemons/$legacy_label.plist
 domain_re='^[a-z0-9-]+(\.[a-z0-9-]+)+$'
 
+source_plist=$plist
+if [[ ! -f $source_plist && -f $legacy_plist ]]; then source_plist=$legacy_plist; fi
 olduid='' suffixes=()
-if [[ -f $plist && ! -L $plist ]]; then
-  olduid=$(plutil -extract ProgramArguments.1 raw "$plist" 2>/dev/null || true)
+if [[ -f $source_plist && ! -L $source_plist ]]; then
+  olduid=$(plutil -extract ProgramArguments.1 raw "$source_plist" 2>/dev/null || true)
   i=2
-  while arg=$(plutil -extract "ProgramArguments.$i" raw "$plist" 2>/dev/null); do
+  while arg=$(plutil -extract "ProgramArguments.$i" raw "$source_plist" 2>/dev/null); do
     if [[ $arg =~ $domain_re ]]; then suffixes+=("$arg"); else echo "dropping invalid suffix: $arg" >&2; fi
     i=$((i + 1))
   done
@@ -23,14 +28,21 @@ uid=$(stat -f %u /dev/console)
 if ! [[ $uid =~ ^[0-9]+$ && $uid -ge 500 ]]; then uid=$olduid; fi
 [[ $uid =~ ^[0-9]+$ && $uid -ge 500 ]] || { echo "no console user; log in and reinstall" >&2; exit 1; }
 
-chown root:wheel "$tool" /Library/PrivilegedHelperTools/local.taildeck.uninstall
-chmod 755 "$tool" /Library/PrivilegedHelperTools/local.taildeck.uninstall
+# Migrate per-user DNS approvals from the legacy path if needed.
+legacy_dns=${dns_dir:-/var/db}/local.taildeck.dns-$uid.json
+new_dns=${dns_dir:-/var/db}/np.com.krishant.taildeck.dns-$uid.json
+if [[ -f $legacy_dns && ! -L $legacy_dns && ! -e $new_dns && ! -L $new_dns ]]; then
+  install -o root -g wheel -m 644 "$legacy_dns" "$new_dns"
+fi
+
+chown root:wheel "$tool" "$uninstall"
+chmod 755 "$tool" "$uninstall"
 codesign --verify --strict "$tool"
 
 tmp=$(mktemp /Library/LaunchDaemons/.taildeck.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 {
-  echo '<plist version="1.0"><dict><key>Label</key><string>local.taildeck.helper</string>'
+  echo '<plist version="1.0"><dict><key>Label</key><string>np.com.krishant.taildeck.helper</string>'
   echo '<key>ProgramArguments</key><array>'
   printf '<string>%s</string>\n' "$tool" "$uid" ${suffixes[@]+"${suffixes[@]}"}
   echo '</array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>'
@@ -39,3 +51,9 @@ plutil -lint "$tmp"
 launchctl bootout system/$label 2>/dev/null || true
 install -o root -g wheel -m 644 "$tmp" "$plist"
 launchctl bootstrap system "$plist"
+
+# Remove legacy helper files and package receipt after the new service is active.
+launchctl bootout system/$legacy_label 2>/dev/null || true
+rm -f "$legacy_plist" /Library/PrivilegedHelperTools/$legacy_label /Library/PrivilegedHelperTools/local.taildeck.uninstall
+if [[ -S /var/run/$legacy_label.sock ]]; then rm -f /var/run/$legacy_label.sock; fi
+pkgutil --forget local.taildeck.pkg >/dev/null 2>&1 || true

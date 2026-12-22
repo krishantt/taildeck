@@ -18,12 +18,12 @@ The default output at `build/ne/Taildeck.app` is ad hoc signed for compile and p
 
 ## Provisioning
 
-Use an Apple Developer team with Network Extensions enabled for both explicit app IDs. Enable System Extension installation on the host. Configure the shared app group TEAMID.local.taildeck.app.shared. Obtain matching macOS provisioning profiles and a signing identity for that team. For direct distribution, use Developer ID Application signing and notarize the finished app. See [Apple's deployment matrix](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment).
+Use an Apple Developer team with Network Extensions enabled for both explicit app IDs. Enable System Extension installation on the host. Configure the shared app group TEAMID.np.com.krishant.taildeck.shared. Obtain matching macOS provisioning profiles and a signing identity for that team. For direct distribution, use Developer ID Application signing and notarize the finished app. See [Apple's deployment matrix](https://developer.apple.com/documentation/technotes/tn3134-network-extension-provider-deployment).
 
 | Target | Bundle ID | Capability |
 | --- | --- | --- |
-| Menu app | local.taildeck.app | Network Extensions, System Extension installation |
-| System extension | local.taildeck.app.tunnel | Packet Tunnel Provider |
+| Menu app | np.com.krishant.taildeck | Network Extensions, System Extension installation |
+| System extension | np.com.krishant.taildeck.tunnel | Packet Tunnel Provider |
 
 ```sh
 TEAM_ID=YOURTEAMID SIGN_IDENTITY='Apple Development: …' \

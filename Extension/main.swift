@@ -15,7 +15,7 @@ final class TaildeckProvider: NEPacketTunnelProvider {
     DispatchQueue.main.asyncAfter(deadline: .now() + 90, execute: item)
   }
   private var domains: [String] = []
-  private let reader = DispatchQueue(label: "local.taildeck.output")
+  private let reader = DispatchQueue(label: "np.com.krishant.taildeck.output")
   private func update(_ data: Data, completion: @escaping (Error?) -> Void) {
     guard let routes = try? JSONDecoder().decode([String: Route].self, from: data),
       !routes.isEmpty,

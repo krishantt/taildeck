@@ -159,6 +159,14 @@ func magicName(_ raw: String, suffix: String?) -> String? {
   return name
 }
 
+// Read profiles from standard defaults, migrating once from the legacy bundle suite.
+func loadProfilesData(standard: UserDefaults, legacy: UserDefaults?) -> Data? {
+  if let data = standard.data(forKey: "profiles") { return data }
+  guard let old = legacy?.data(forKey: "profiles") else { return nil }
+  standard.set(old, forKey: "profiles")
+  return old
+}
+
 func connectionLabel(_ state: String) -> String {
   switch state {
   case "NoState", "Starting", "": return "Starting…"

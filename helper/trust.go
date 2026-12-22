@@ -18,7 +18,7 @@ import (
 // Only the root-owned installed helper writes this per-user list. The normal
 // socket protocol accepts hostnames, never changes to the list.
 func approvalPath(uid uint32) string {
-	return fmt.Sprintf("/var/db/local.taildeck.dns-%d.json", uid)
+	return fmt.Sprintf("/var/db/np.com.krishant.taildeck.dns-%d.json", uid)
 }
 func approvals(path string) ([]string, error) {
 	data, err := os.ReadFile(path)

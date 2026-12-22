@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const socket = "/var/run/local.taildeck.helper.sock"
+const socket = "/var/run/np.com.krishant.taildeck.helper.sock"
 
 var (_, tailscaleNet, _ = net.ParseCIDR("100.64.0.0/10"))
 

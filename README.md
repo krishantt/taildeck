@@ -66,17 +66,17 @@ TailDeck reads the MagicDNS suffix from the connected network. Standard `network
 
 Only advertised peer names immediately under that suffix get DNS entries. A peer named `nas.vpn.example.org` cannot claim `nas.example.org`. Wildcards, IP literals, public suffixes such as `co.uk`, multicast `.local` and malformed domains are unsupported. The network must report a valid suffix and peer names.
 
-The helper stores approved custom domain names in a root-owned, locally readable file at `/var/db/local.taildeck.dns-<uid>.json`. To withdraw a custom approval for your Mac user, replace the example domain below. This affects all managed profiles using that domain.
+The helper stores approved custom domain names in a root-owned, locally readable file at `/var/db/np.com.krishant.taildeck.dns-<uid>.json`. To withdraw a custom approval for your Mac user, replace the example domain below. This affects all managed profiles using that domain.
 
 ```sh
-sudo /Library/PrivilegedHelperTools/local.taildeck.helper --revoke "$(id -u)" vpn.example.org
+sudo /Library/PrivilegedHelperTools/np.com.krishant.taildeck.helper --revoke "$(id -u)" vpn.example.org
 ```
 
 ### Local access
 
 Use on a trusted, single-user Mac. The service checks the user ID of the local client. Processes running as the installing user can request routing and DNS within approved suffixes. Other local processes can access the loopback SOCKS listeners. Keep the profile keys in `~/.taildeck` private.
 
-The package installs the app in `/Applications/TailDeck.app`, the helper and uninstaller in `/Library/PrivilegedHelperTools`, and the service definition at `/Library/LaunchDaemons/local.taildeck.helper.plist`.
+The package installs the app in `/Applications/TailDeck.app`, the helper and uninstaller in `/Library/PrivilegedHelperTools`, and the service definition at `/Library/LaunchDaemons/np.com.krishant.taildeck.helper.plist`.
 
 ## Update or uninstall
 
@@ -85,7 +85,7 @@ Quit TailDeck before upgrading. Use `brew upgrade --cask krishantt/tap/taildeck`
 For a Homebrew installation, run `brew uninstall --cask taildeck`. For a manual installation, run the following command.
 
 ```sh
-sudo /Library/PrivilegedHelperTools/local.taildeck.uninstall
+sudo /Library/PrivilegedHelperTools/np.com.krishant.taildeck.uninstall
 ```
 
 Both methods leave local profiles, per-user DNS approvals and remote registrations intact. Revoke devices in their respective admin consoles if you no longer need them.

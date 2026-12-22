@@ -3,7 +3,7 @@ import NetworkExtension
 import SystemExtensions
 
 final class Tunnel: NSObject, OSSystemExtensionRequestDelegate {
-  static let identifier = "local.taildeck.app.tunnel"
+  static let identifier = "np.com.krishant.taildeck.tunnel"
   var report: (Bool, String) -> Void = { _, _ in }
   private var manager: NETunnelProviderManager?
   private var desired: Data?

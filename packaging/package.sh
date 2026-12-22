@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 version=${1:-}
 [[ $version =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || { echo "usage: $0 <version, e.g. 1.2.3>" >&2; exit 2; }
 app=build/release/TailDeck.app
-helper=build/release/local.taildeck.helper
+helper=build/release/np.com.krishant.taildeck.helper
 out=build/TailDeck-$version.pkg
 rm -f "$out"
 
@@ -23,8 +23,8 @@ trap 'rm -rf "$work"' EXIT
 root=$work/root scripts=$work/scripts
 mkdir -p "$root/Applications" "$root/Library/PrivilegedHelperTools" "$scripts"
 ditto --noextattr --noqtn "$app" "$root/Applications/TailDeck.app"
-install -m 755 "$helper" "$root/Library/PrivilegedHelperTools/local.taildeck.helper"
-install -m 755 packaging/uninstall.sh "$root/Library/PrivilegedHelperTools/local.taildeck.uninstall"
+install -m 755 "$helper" "$root/Library/PrivilegedHelperTools/np.com.krishant.taildeck.helper"
+install -m 755 packaging/uninstall.sh "$root/Library/PrivilegedHelperTools/np.com.krishant.taildeck.uninstall"
 install -m 755 packaging/scripts/preinstall packaging/scripts/postinstall "$scripts/"
 chmod -R u+w,go-w "$root"
 xattr -cr "$root" "$scripts"  # no AppleDouble ._ files in the payload
@@ -40,6 +40,6 @@ done
 [[ $i -gt 0 ]] || { echo "no app bundle found in payload" >&2; exit 1; }
 
 COPYFILE_DISABLE=1 pkgbuild --root "$root" --component-plist "$work/components.plist" --scripts "$scripts" \
-  --identifier local.taildeck.pkg --version "$version" --install-location / \
+  --identifier np.com.krishant.taildeck.pkg --version "$version" --install-location / \
   --ownership recommended "$out"
 echo "built $out"
