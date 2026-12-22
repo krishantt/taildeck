@@ -18,7 +18,7 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundleName</key><string>TailDeck</string>
 <key>CFBundleExecutable</key><string>TailDeck</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
-<key>CFBundleVersion</key><string>10</string>
+<key>CFBundleVersion</key><string>11</string>
 <key>CFBundleIconFile</key><string>TailDeck.icns</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
