@@ -219,3 +219,47 @@ func availablePort(excluding reserved: Set<Int>, candidate: () -> Int = {
   }
   throw POSIXError(.EADDRINUSE)
 }
+
+struct DNSConflicts: Equatable {
+  var blocked = Set<String>()
+  var ambiguous = Set<String>()
+  var externalSearch = false
+  var noSearch: Bool { externalSearch || !ambiguous.isEmpty }
+
+  init(managed: [String] = [], native: [String] = [], externalSearch: Bool = false) {
+    self.externalSearch = externalSearch && !managed.isEmpty
+    let groups = Dictionary(grouping: (managed + native).map { $0.lowercased() }) {
+      String($0.prefix { $0 != "." })
+    }
+    for name in managed {
+      let matches = groups[String(name.prefix { $0 != "." })] ?? []
+      if matches.count > 1 { ambiguous.formUnion(matches) }
+      if matches.filter({ $0 == name }).count > 1 { blocked.insert(name) }
+    }
+  }
+}
+
+func diagnosticIPv4(_ name: String, ip: String, managed: Bool) -> String? {
+  var hints = addrinfo()
+  hints.ai_family = AF_INET
+  hints.ai_socktype = SOCK_STREAM
+  var records: UnsafeMutablePointer<addrinfo>?
+  guard getaddrinfo(name + ".", nil, &hints, &records) == 0, let first = records else { return nil }
+  defer { freeaddrinfo(first) }
+  var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+  guard getnameinfo(first.pointee.ai_addr, first.pointee.ai_addrlen, &buffer,
+    socklen_t(buffer.count), nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+  let address = String(cString: buffer)
+  return (managed ? address.hasPrefix("198.19.") : address == ip) ? address : nil
+}
+
+func serviceCheck(address: String, port: UInt16) -> Bool {
+  let p = Process()
+  p.executableURL = URL(fileURLWithPath: "/usr/bin/nc")
+  p.arguments = ["-nz", "-G", "4", address, String(port)]
+  p.standardError = FileHandle.nullDevice
+  p.standardOutput = FileHandle.nullDevice
+  do { try p.run() } catch { return false }
+  p.waitUntilExit()
+  return p.terminationStatus == 0
+}

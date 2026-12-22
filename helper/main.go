@@ -22,13 +22,16 @@ import (
 
 const socket = "/var/run/np.com.krishant.taildeck.helper.sock"
 
-var (_, tailscaleNet, _ = net.ParseCIDR("100.64.0.0/10"))
+var (
+	_, tailscaleNet, _ = net.ParseCIDR("100.64.0.0/10")
+)
 
 const magicDNSIP = "100.100.100.100"
 
 type routeRequest struct {
-	Names []string `json:"names"`
-	IPs   []string `json:"ips,omitempty"`
+	NoSearch bool     `json:"noSearch"`
+	Names    []string `json:"names"`
+	IPs      []string `json:"ips,omitempty"`
 }
 
 func validatePeerIP(s string) error {
@@ -40,24 +43,24 @@ func validatePeerIP(s string) error {
 	return nil
 }
 
-func parseRequest(data []byte) ([]string, []string, error) {
+func parseRequest(data []byte) ([]string, []string, bool, error) {
 	trimmed := strings.TrimSpace(string(data))
 	if strings.HasPrefix(trimmed, "[") {
 		var names []string
 		if json.Unmarshal(data, &names) != nil || len(names) == 0 || len(names) > 4096 {
-			return nil, nil, errors.New("invalid DNS request")
+			return nil, nil, false, errors.New("invalid DNS request")
 		}
-		return names, nil, nil
+		return names, nil, false, nil
 	}
 	var req routeRequest
 	if json.Unmarshal(data, &req) != nil || len(req.Names) == 0 || len(req.Names) > 4096 || len(req.IPs) > 4096 {
-		return nil, nil, errors.New("invalid route request")
+		return nil, nil, false, errors.New("invalid route request")
 	}
 	seen := map[string]bool{}
 	ips := make([]string, 0, len(req.IPs))
 	for _, s := range req.IPs {
 		if err := validatePeerIP(s); err != nil {
-			return nil, nil, err
+			return nil, nil, false, err
 		}
 		if !seen[s] {
 			seen[s] = true
@@ -65,7 +68,7 @@ func parseRequest(data []byte) ([]string, []string, error) {
 		}
 	}
 	sort.Strings(ips)
-	return req.Names, ips, nil
+	return req.Names, ips, req.NoSearch, nil
 }
 
 func syncHostRoutes(ifname string, installed map[string]bool, desired []string) {
@@ -123,6 +126,7 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 		return e
 	}
 	defer store.Close()
+	var lastNoSearch bool
 	defer func() {
 		if ifname != "" {
 			syncHostRoutes(ifname, installed, nil)
@@ -133,7 +137,7 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 		if !scan.Scan() {
 			return scan.Err()
 		}
-		names, ips, err := parseRequest(scan.Bytes())
+		names, ips, noSearch, err := parseRequest(scan.Bytes())
 		if err != nil {
 			return err
 		}
@@ -169,11 +173,12 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 				return fmt.Errorf("route unavailable: %w", e)
 			}
 		}
-		if !slices.Equal(names, last) {
-			if e = store.Set(names); e != nil {
+		if noSearch != lastNoSearch || !slices.Equal(names, last) {
+			if e = store.Set(names, noSearch); e != nil {
 				return e
 			}
 			last = names
+			lastNoSearch = noSearch
 		}
 		syncHostRoutes(ifname, installed, ips)
 		if fresh {

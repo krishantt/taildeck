@@ -14,11 +14,11 @@ func TestSuffixes(t *testing.T) {
 }
 
 func TestParseRequestAndPeerIP(t *testing.T) {
-	names, ips, err := parseRequest([]byte(`["nas.home.ts.net"]`))
+	names, ips, _, err := parseRequest([]byte(`["nas.home.ts.net"]`))
 	if err != nil || !reflect.DeepEqual(names, []string{"nas.home.ts.net"}) || len(ips) != 0 {
 		t.Fatalf("legacy array: %v %v %v", names, ips, err)
 	}
-	names, ips, err = parseRequest([]byte(`{"names":["nas.home.ts.net"],"ips":["100.64.0.2","100.64.0.1","100.64.0.2"]}`))
+	names, ips, _, err = parseRequest([]byte(`{"names":["nas.home.ts.net"],"ips":["100.64.0.2","100.64.0.1","100.64.0.2"]}`))
 	if err != nil || !reflect.DeepEqual(names, []string{"nas.home.ts.net"}) || !reflect.DeepEqual(ips, []string{"100.64.0.1", "100.64.0.2"}) {
 		t.Fatalf("object request: %v %v %v", names, ips, err)
 	}
@@ -49,7 +49,7 @@ func TestParseRequestAndPeerIP(t *testing.T) {
 		`{"names":["nas.home.ts.net"],"ips":["100.100.100.100"]}`,
 		`not-json`,
 	} {
-		if _, _, err := parseRequest([]byte(badReq)); err == nil {
+		if _, _, _, err := parseRequest([]byte(badReq)); err == nil {
 			t.Errorf("accepted invalid request %s", badReq)
 		}
 	}
@@ -80,5 +80,12 @@ func TestApproval(t *testing.T) {
 	list, e = approvals(path)
 	if e != nil || allowed("nas.home.arpa", list) || !allowed("nas.vpn.example.org", list) || !allowed("nas.lan", list) {
 		t.Fatal(list, e)
+	}
+}
+
+func TestNoSearch(t *testing.T) {
+	_, _, disabled, err := parseRequest([]byte(`{"names":["nas.home.ts.net"],"noSearch":true}`))
+	if err != nil || !disabled {
+		t.Fatal("lost search policy", err)
 	}
 }

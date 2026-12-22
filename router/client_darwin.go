@@ -36,9 +36,18 @@ func runClient() error {
 	scan.Buffer(nil, 1024*1024)
 	first := true
 	for scan.Scan() {
-		var m map[string]target
-		if json.Unmarshal(scan.Bytes(), &m) != nil {
+		var entries map[string]struct {
+			target
+			NoSearch bool
+		}
+		if json.Unmarshal(scan.Bytes(), &entries) != nil {
 			return errors.New("Invalid route data")
+		}
+		m := make(map[string]target, len(entries))
+		noSearch := false
+		for name, entry := range entries {
+			m[name] = entry.target
+			noSearch = noSearch || entry.NoSearch
 		}
 		names := make([]string, 0, len(m))
 		for k := range m {
@@ -48,9 +57,10 @@ func runClient() error {
 		rt.update(m)
 		c.SetDeadline(time.Now().Add(8 * time.Second))
 		req := struct {
-			Names []string `json:"names"`
-			IPs   []string `json:"ips,omitempty"`
-		}{Names: names, IPs: rt.directIPs()}
+			NoSearch bool     `json:"noSearch,omitempty"`
+			Names    []string `json:"names"`
+			IPs      []string `json:"ips,omitempty"`
+		}{NoSearch: noSearch, Names: names, IPs: rt.directIPs()}
 		if e = json.NewEncoder(c).Encode(req); e != nil {
 			return e
 		}

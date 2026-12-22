@@ -125,12 +125,15 @@ func New() (*Store, error) {
 }
 
 // Set replaces the match domains with exactly names. Empty names removes the config.
-func (s *Store) Set(names []string) error {
+func (s *Store) Set(names []string, noSearch bool) error {
 	clean, err := normalize(names)
 	if err != nil {
 		return err
 	}
-	search := deriveSuffixes(clean)
+	var search []string
+	if !noSearch {
+		search = deriveSuffixes(clean)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.st == 0 {

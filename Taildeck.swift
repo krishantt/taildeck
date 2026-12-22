@@ -18,6 +18,7 @@ struct Profile: Codable, Identifiable {
 struct Destination: Codable {
   let IP: String
   let Port: Int
+  let NoSearch: Bool
 }
 struct Status: Decodable {
   struct Peer: Decodable {
@@ -180,13 +181,16 @@ final class Deck: ObservableObject {
     DispatchQueue.global().async {
       if let command { _ = try? Primary.run(command) }
       let result = Primary.signedIn()
+      let otherSearch = Deck.hasOtherSearchDomains()
       DispatchQueue.main.async {
         guard token == self.request else { return }
         let firstCheck = !self.checked
         self.checking = false
         self.changing = false
         self.checked = true
+        self.externalSearch = otherSearch
         self.primary = result
+        self.sync()
         if let suffix = result?.CurrentTailnet?.MagicDNSSuffix, !suffix.isEmpty {
           for profile in self.profiles
           where self.saved[profile.id] == suffix && self.sessions[profile.id] != nil {
@@ -247,17 +251,31 @@ final class Deck: ObservableObject {
       forName: NSApplication.willTerminateNotification, object: nil, queue: .main
     ) { [weak self] _ in self?.stopAll(preserveResume: true) }
   }
+  @Published var conflicts = DNSConflicts()
+  private var externalSearch = false
+  private static func hasOtherSearchDomains() -> Bool {
+    guard let store = SCDynamicStoreCreate(nil, "TailDeck" as CFString, nil, nil),
+      let keys = SCDynamicStoreCopyKeyList(store, "State:/Network/Service/.*/DNS" as CFString) as? [String]
+    else { return true }
+    for key in keys where !key.contains("/Service/taildeck-") {
+      guard let dns = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any] else { continue }
+      if let domains = dns["SearchDomains"] as? [String], !domains.isEmpty { return true }
+      if let domain = dns["DomainName"] as? String, !domain.isEmpty { return true }
+      if (dns["SupplementalMatchDomainsNoSearch"] as? NSNumber)?.boolValue != true,
+        let domains = dns["SupplementalMatchDomains"] as? [String],
+        domains.contains(where: { !$0.isEmpty }) { return true }
+    }
+    return false
+  }
   func sync() {
     var map: [String: Destination] = [:]
-    for profile in extras {
-      guard let s = sessions[profile.id], s.connected else { continue }
-      for (name, ip) in s.peers {
-        guard map[name] == nil else {
-          tunnel.apply(nil)
-          routingError = "Duplicate DNS name: " + name
-          return
-        }
-        map[name] = Destination(IP: ip, Port: s.port)
+    let live = extras.compactMap { sessions[$0.id] }.filter { $0.connected }
+    let policy = DNSConflicts(managed: live.flatMap { $0.peers.keys },
+      native: primary?.addresses ?? [], externalSearch: externalSearch)
+    if conflicts != policy { conflicts = policy }
+    for s in live {
+      for (name, ip) in s.peers where !policy.blocked.contains(name) {
+        map[name] = Destination(IP: ip, Port: s.port, NoSearch: policy.noSearch)
       }
     }
     let encoder = JSONEncoder()
@@ -352,6 +370,7 @@ final class Deck: ObservableObject {
     }
     sessions.values.forEach { $0.stop() }
     sessions.removeAll()
+    conflicts = DNSConflicts()
     tunnel.apply(nil)
   }
   func offerLogin(_ s: Session, _ profile: Profile) {
@@ -553,6 +572,8 @@ struct Endpoint {
 struct DevicePage: View {
   let device: Endpoint
   let active: Bool
+  let blocked: Bool
+  @ViewState var port = ""
   let back: () -> Void
   @ViewState var running = false
   @ViewState var result = ""
@@ -578,26 +599,41 @@ struct DevicePage: View {
         }
       }
       Divider()
+      if blocked {
+        Text("Duplicate full name. TailDeck has disabled this route.").foregroundStyle(.orange)
+      }
       HStack {
+        TextField("TCP port (optional)", text: $port).frame(width: 150)
+          .disabled(running || blocked)
+        Spacer()
         Button("Test connectivity") {
+          let service = UInt16(port)
           running = true
           result = ""
           DispatchQueue.global().async {
             let reply = device.probe.run()
-            DispatchQueue.main.async {
+            let literal = device.address == device.probe.ip
+            let address = blocked ? nil : literal ? device.probe.ip :
+              diagnosticIPv4(device.address, ip: device.probe.ip, managed: device.probe.socket != nil)
+            let dns = blocked ? "Conflict" : literal ? "IP only" : address == nil ? "Failed or unexpected address" : "Resolved"
+            var lines = ["Peer: " + reply, "System DNS: " + dns]
+            if let service {
+              let state = address.map { serviceCheck(address: $0, port: service) ? "Open" : "Unreachable" }
+              lines.append("TCP \(service): " + (state ?? "Skipped"))
+            }
+            DispatchQueue.main.async { [lines] in
               running = false
-              result = reply
+              result = lines.joined(separator: "\n")
             }
           }
-        }.disabled(running || !active)
-        Spacer()
-        if !active {
-          Text("Disconnected").foregroundStyle(.secondary)
-        } else if running {
-          ProgressView().controlSize(.small)
-        } else {
-          Text(result).monospacedDigit()
-        }
+        }.disabled(running || !active || (!port.isEmpty && (UInt16(port) ?? 0) == 0))
+      }
+      if !active {
+        Text("Disconnected").foregroundStyle(.secondary)
+      } else if running {
+        ProgressView().controlSize(.small)
+      } else if !result.isEmpty {
+        Text(result).monospacedDigit().lineSpacing(5)
       }
     }.padding(20).frame(width: 420)
   }
@@ -610,6 +646,7 @@ struct Panel: View {
   @ViewState var customName = ""
   @ViewState var expanded: UUID?
   @ViewState var selected: Endpoint?
+  @ViewState var revoke: UUID?
   @ViewState var review: UUID?
   @ViewState var remove: Profile?
   var server: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -660,6 +697,9 @@ struct Panel: View {
         selected = endpoint
       } label: {
         HStack {
+          if deck.conflicts.ambiguous.contains(endpoint.address.lowercased()) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+          }
           Text(endpoint.address).lineLimit(1).truncationMode(.middle)
           Spacer()
           Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
@@ -679,7 +719,7 @@ struct Panel: View {
   }
   var body: some View {
     if let selected {
-      DevicePage(device: selected, active: active(selected)) { self.selected = nil }
+      DevicePage(device: selected, active: active(selected), blocked: selected.probe.socket != nil && deck.conflicts.blocked.contains(selected.address)) { self.selected = nil }
     } else {
       list
     }
@@ -726,7 +766,29 @@ struct Panel: View {
           horizontal: false, vertical: true)
         Button("Retry routing") { deck.tunnel.retry() }
       }
-      if let review, let p = deck.extras.first(where: { $0.id == review }),
+      if deck.conflicts.noSearch {
+        Text(deck.conflicts.ambiguous.isEmpty
+          ? "Another DNS search domain is active. Use full device names."
+          : "Duplicate device names. Short names paused. Expand a network to copy full names.")
+          .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+      }
+      if let revoke, let p = deck.extras.first(where: { $0.id == revoke }),
+        let domain = p.trustedSuffix {
+        Text("Forget DNS trust for \(p.title)?").font(.headline)
+        Text("Disconnect this profile and require approval for \(domain) next time. Other profiles and the Mac helper’s approval stay unchanged.")
+          .fixedSize(horizontal: false, vertical: true)
+        HStack {
+          Spacer()
+          Button("Cancel") { self.revoke = nil }
+          Button("Forget trust", role: .destructive) {
+            deck.toggle(p, false)
+            if let i = deck.profiles.firstIndex(where: { $0.id == p.id }) {
+              deck.profiles[i].trustedSuffix = nil
+            }
+            self.revoke = nil
+          }
+        }
+      } else if let review, let p = deck.extras.first(where: { $0.id == review }),
         let domain = deck.sessions[review]?.pendingSuffix
       {
         Text("Trust DNS for \(p.title)?").font(.headline)
@@ -785,7 +847,7 @@ struct Panel: View {
           ProgressView().controlSize(.small)
         }
       }
-      if !adding && remove == nil
+      if !adding && remove == nil && revoke == nil
         && !deck.extras.contains(where: {
           $0.id == review && deck.sessions[$0.id]?.pendingSuffix != nil
         })
@@ -871,6 +933,13 @@ struct Panel: View {
     if expanded == p.id {
       VStack(alignment: .leading, spacing: 8) {
         Text(p.server.isEmpty ? "Tailscale" : p.server).font(.caption).foregroundStyle(.secondary)
+        if let domain = p.trustedSuffix, !DNSTrust.builtIn(domain), !DNSTrust.legacy().contains(domain) {
+          HStack {
+            Text(domain).font(.callout).lineLimit(1)
+            Spacer()
+            Button("Forget trust") { revoke = p.id }
+          }
+        }
         if let s {
           if let last = s.health.lastSuccess {
             Text("Last checked \(last.formatted(date: .abbreviated, time: .standard))")

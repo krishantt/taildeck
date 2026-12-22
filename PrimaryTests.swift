@@ -4,6 +4,15 @@ import Foundation
   static func main() throws {
     precondition(socksPortRange.lowerBound == 20000 && socksPortRange.upperBound == 49151)
     precondition(socksPortRange.contains(49151) && !socksPortRange.contains(49152))
+    let home = "nas.home.ts.net", work = "nas.work.internal", healthy = "git.work.internal"
+    let overlap = DNSConflicts(managed: [home, work, healthy])
+    precondition(overlap.noSearch && overlap.ambiguous == [home, work] && overlap.blocked.isEmpty)
+    let collision = DNSConflicts(managed: [home, home, healthy])
+    precondition(collision.blocked == [home] && !collision.blocked.contains(healthy))
+    precondition(DNSConflicts(managed: [home], native: [work.uppercased()]).noSearch)
+    precondition(DNSConflicts(managed: [home], native: [home]).blocked == [home])
+    precondition(DNSConflicts(managed: [home], externalSearch: true).noSearch)
+    precondition(!DNSConflicts(managed: [home, healthy]).noSearch)
     var health = RefreshHealth()
     health.record(true)
     let checked = health.lastSuccess
@@ -66,7 +75,9 @@ import Foundation
     precondition(!DNSTrust.permits(zone, profile: zone, installed: [], legacy: []))
     precondition(
       !DNSTrust.permits(zone, profile: "other.example.com", installed: [zone], legacy: []))
-    precondition(DNSTrust.permits(zone, profile: zone, installed: [zone], legacy: []))
+    var approvals: [String?] = [zone, zone]
+    approvals[0] = nil
+    precondition(approvals.map { DNSTrust.permits(zone, profile: $0, installed: [zone], legacy: []) } == [false, true])
     precondition(DNSTrust.permits(zone, profile: nil, installed: [], legacy: [zone]))
     let fixture =
       #"{"BackendState":"Running","CurrentTailnet":{"Name":"home","MagicDNSEnabled":true},"Peer":{"1":{"DNSName":"nas.home.ts.net.","TailscaleIPs":["100.64.0.1"]}}}"#

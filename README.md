@@ -44,7 +44,7 @@ ssh user@nas.home.ts.net
 curl https://dashboard.work.ts.net
 ```
 
-Use your actual device names. **Test connectivity** sends a Tailscale ping through the selected network. A successful ping confirms peer reachability. It does not check the destination service or system DNS.
+Use your actual device names. Open a device and choose **Test connectivity** to ping the peer on the selected network and check its full name through macOS DNS. Enter an optional TCP port such as 22 or 443 to check whether a connection opens. For managed devices, the DNS check looks for a TailDeck synthetic address. It cannot verify the identity of the remote service. TCP checks are skipped on DNS failure or a blocked name.
 
 The **All** switch includes the native account. Turn on **Open at Login** in the menu to launch TailDeck when you sign in to macOS. TailDeck remembers which managed profiles were on and reconnects them whenever the app launches. Quitting TailDeck stops only the sessions it started. Deleting a profile removes its menu entry but retains its local sign-in files and remote device registration.
 
@@ -52,7 +52,7 @@ The **All** switch includes the native account. Turn on **Open at Login** in the
 
 One root-owned launchd helper configures a shared virtual interface and temporary split DNS for connected peers. The menu app runs a separate userspace Tailscale daemon for each managed profile. TCP forwarding runs under your user account. The helper releases the interface and DNS settings when the routing session closes. Reconnecting to an approved domain does not require another password.
 
-TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overlapping IPs reach the right network. For unambiguous peer IPv4 addresses in `100.64.0.0/10` (excluding `100.100.100.100`), TailDeck also installs per-peer `/32` host routes so direct TCP connections work without affecting ISP CGNAT addresses or non-overlapping peers on the native Tailscale app. Private MagicDNS suffixes (`*.ts.net`, `*.internal`, `home.arpa`, and single-label suffixes such as `lan`) are also added as temporary search domains so short names work. Two managed profiles cannot advertise the same full name. Avoid conflicts with other VPNs using `198.19.0.0/16`.
+TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overlapping IPs reach the right network. For unambiguous peer IPv4 addresses in `100.64.0.0/10` (excluding `100.100.100.100`), TailDeck also installs per-peer `/32` host routes so direct TCP connections work without affecting ISP CGNAT addresses or non-overlapping peers on the native Tailscale app. Private MagicDNS suffixes (`*.ts.net`, `*.internal`, `home.arpa`, and single-label suffixes such as `lan`) are also added as temporary search domains so short names work. TailDeck pauses its search domains when it detects duplicate short names or another service’s DNS search domains. Expand a network to copy the full name. Other resolvers can still answer short names. If two networks advertise the same full name, TailDeck skips that name and keeps unrelated routes active. A native resolver may still answer the conflicting name. Avoid conflicts with other VPNs using `198.19.0.0/16`.
 
 | Supported | Outside the current scope |
 | --- | --- |
@@ -65,6 +65,8 @@ TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overl
 TailDeck reads the MagicDNS suffix from the connected network. Standard `network.ts.net` and `network.internal` names and existing installer-approved suffixes work automatically. For a custom suffix such as `vpn.example.org`, `home.arpa` or `lan`, TailDeck first asks for your trust and macOS requests administrator authorization once per new suffix. You do not need to rebuild or reinstall. The app remembers the decision for that profile. Another profile requesting the same custom domain still needs your confirmation.
 
 Only advertised peer names immediately under that suffix get DNS entries. A peer named `nas.vpn.example.org` cannot claim `nas.example.org`. Wildcards, IP literals, public suffixes such as `co.uk`, multicast `.local` and malformed domains are unsupported. The network must report a valid suffix and peer names.
+
+Expand a profile and choose **Forget trust** to disconnect it and require confirmation next time. Other profiles keep their approvals. This applies only to custom domains approved in the app.
 
 The helper stores approved custom domain names in a root-owned, locally readable file at `/var/db/np.com.krishant.taildeck.dns-<uid>.json`. To withdraw a custom approval for your Mac user, replace the example domain below. This affects all managed profiles using that domain.
 
