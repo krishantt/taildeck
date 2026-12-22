@@ -25,6 +25,7 @@ struct Status: Decodable {
   struct Peer: Decodable {
     let DNSName: String
     let TailscaleIPs: [String]?
+    let Online: Bool?
   }
   let CurrentTailnet: Primary.Network?
   let BackendState: String
@@ -51,6 +52,7 @@ final class Session {
   var connected = false
   var url: URL?
   var peers: [String: String] = [:]
+  var onlinePeers: Set<String> = []
   var pendingSuffix: String?
   var polling = false
   var openLogin = false
@@ -488,15 +490,18 @@ final class Deck: ObservableObject {
             }
             s.message = "Connected"
             var peers: [String: String] = [:]
+            var onlinePeers: Set<String> = []
             for peer in status.Peer?.values ?? [:].values {
               if let name = magicName(peer.DNSName, suffix: domain),
                 name.split(separator: ".", maxSplits: 1).last == Substring(domain),
                 let ip = peer.TailscaleIPs?.first(where: { $0.contains(".") })
               {
                 peers[name] = ip
+                if peer.Online == true { onlinePeers.insert(name) }
               }
             }
             s.peers = peers
+            s.onlinePeers = onlinePeers
             s.connected = true
           } else if s.url != nil {
             self.offerLogin(s, profile)
@@ -665,7 +670,8 @@ struct Panel: View {
           deviceRow(
             Endpoint(
               network: deck.primary?.CurrentTailnet?.Name ?? "Primary", address: address,
-              probe: Probe(ip: ip, socket: nil))
+              probe: Probe(ip: ip, socket: nil)),
+            online: deck.primary?.peerOnline(address) == true
           ).padding(.leading, 30)
         }
       }
@@ -676,12 +682,14 @@ struct Panel: View {
     let rows = (deck.primary == nil ? 0 : 52) + deck.extras.count * 56 + devices * 48
     return CGFloat(min(390, rows + (expanded == nil ? 0 : 165)))
   }
-  func deviceRow(_ endpoint: Endpoint) -> some View {
+  func deviceRow(_ endpoint: Endpoint, online: Bool) -> some View {
     HStack {
       Button {
         selected = endpoint
       } label: {
         HStack {
+          Circle().fill(online ? Color.green : Color.secondary).frame(width: 7, height: 7)
+            .accessibilityLabel(online ? "Online" : "Offline")
           if deck.conflicts.ambiguous.contains(endpoint.address.lowercased()) {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
           }
@@ -931,7 +939,8 @@ struct Panel: View {
           ForEach(s.peers.keys.sorted(), id: \.self) { name in
             if let ip = s.peers[name] {
               deviceRow(
-                Endpoint(network: p.title, address: name, probe: Probe(ip: ip, socket: s.socket)))
+                Endpoint(network: p.title, address: name, probe: Probe(ip: ip, socket: s.socket)),
+                online: s.connected && !s.health.stale && s.onlinePeers.contains(name))
             }
           }
         }

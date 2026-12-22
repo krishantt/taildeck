@@ -11,6 +11,7 @@ struct Primary: Decodable {
   struct Device: Decodable {
     let DNSName: String?
     let TailscaleIPs: [String]?
+    let Online: Bool?
   }
   let BackendState: String
   let CurrentTailnet: Network?
@@ -140,12 +141,14 @@ struct Probe {
   }
 }
 extension Primary {
-  func peerIP(_ address: String) -> String? {
+  func peer(_ address: String) -> Device? {
     Peer?.values.first { peer in
       peer.DNSName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == address
         || peer.TailscaleIPs?.first == address
-    }?.TailscaleIPs?.first
+    }
   }
+  func peerIP(_ address: String) -> String? { peer(address)?.TailscaleIPs?.first }
+  func peerOnline(_ address: String) -> Bool { connected && peer(address)?.Online == true }
 }
 
 func magicName(_ raw: String, suffix: String?) -> String? {
