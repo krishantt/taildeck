@@ -25,7 +25,7 @@ def test():
         port=listener.getsockname()[1]
         process=subprocess.Popen([str(router)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         try:
-            process.stdin.write(json.dumps({"names":{name:{"IP":"100.64.0.7","Port":port}},"direct":{"100.64.0.7":port}})+"\n")
+            process.stdin.write(json.dumps({"names":{name:{"IP":"100.64.0.7","Port":port}},"direct":{f"100.64.0.{n}":port for n in range(7,27)}})+"\n")
             process.stdin.flush()
             assert select.select([process.stdout],[],[],10)[0] and json.loads(process.stdout.readline())=={}
             for _ in range(30):
@@ -52,9 +52,10 @@ def test():
             time.sleep(.1)
         else: raise RuntimeError("stale DNS after close")
         routes=subprocess.check_output(["netstat","-rn","-f","inet"],text=True)
-        assert "100.64.0.7 " not in routes, "stale direct host route after close"
+        assert not any(f"100.64.0.{n} " in routes for n in range(7,27)), "stale direct host route after close"
         print("DNS, short name, direct IP, TCP and cleanup passed")
 
 if __name__=="__main__":
     test()
+    # The second run fails if the helper is still cleaning up after the first.
     test()

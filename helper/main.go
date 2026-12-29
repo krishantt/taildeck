@@ -46,6 +46,12 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 	scan := bufio.NewScanner(c)
 	scan.Buffer(nil, 512*1024)
 	var device tun.Device
+	// Runs last: route(8) looks a missing interface up in DNS, which can stall while ours is down.
+	defer func() {
+		if device != nil {
+			device.Close()
+		}
+	}()
 	var ifname string
 	var last []string
 	routes := routeTable{installed: map[string]bool{}}
@@ -81,7 +87,6 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 			if e != nil {
 				return e
 			}
-			defer device.Close()
 			go func() {
 				for range device.Events() {
 				}
