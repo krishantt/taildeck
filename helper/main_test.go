@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net"
 	"reflect"
 	"testing"
 )
@@ -94,5 +95,30 @@ func TestFilteredSearch(t *testing.T) {
 	_, _, policy, err := parseRequest([]byte(`{"names":["git.work.internal"],"noSearch":true,"filtered":true}`))
 	if err != nil || !policy.filtered || !policy.disabled {
 		t.Fatal(policy, err)
+	}
+}
+
+func TestSubnetRoutes(t *testing.T) {
+	_, got, _, err := parseRequest([]byte(`{"names":["nas.home.ts.net"],"ips":["10.1.11.0/24","100.64.0.1","10.1.11.0/24"]}`))
+	if err != nil || !reflect.DeepEqual(got, []string{"10.1.11.0/24", "100.64.0.1"}) {
+		t.Fatal(got, err)
+	}
+	for _, ok := range []string{"10.0.0.0/8", "10.2.0.0/22", "172.16.0.0/12", "192.168.1.5/32"} {
+		if err := validateSubnet(ok); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, bad := range []string{"0.0.0.0/0", "0.0.0.0/1", "8.8.8.0/24", "10.0.0.0/7", "10.1.11.5/24", "172.0.0.0/8", "192.0.0.0/8",
+		"100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "198.19.0.0/16", "fd00::/8", "::ffff:10.0.0.0/104", "10.1.11.0/024", "10.1.11.0/", "-net/24"} {
+		if validateSubnet(bad) == nil {
+			t.Errorf("accepted %q", bad)
+		}
+		if _, _, _, err := parseRequest([]byte(`{"names":["nas.home.ts.net"],"ips":["` + bad + `"]}`)); err == nil {
+			t.Errorf("accepted request with %q", bad)
+		}
+	}
+	lan := []net.Addr{&net.IPNet{IP: net.IPv4(10, 1, 11, 20), Mask: net.CIDRMask(24, 32)}, &net.IPNet{IP: net.ParseIP("fe80::1"), Mask: net.CIDRMask(64, 128)}}
+	if got := withoutLocal([]string{"10.1.0.0/16", "10.1.11.0/25", "10.2.0.0/22", "100.64.0.1"}, lan); !reflect.DeepEqual(got, []string{"10.2.0.0/22", "100.64.0.1"}) {
+		t.Fatal(got)
 	}
 }

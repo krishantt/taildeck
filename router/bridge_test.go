@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"net/netip"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -175,6 +177,7 @@ func TestBridge(t *testing.T) {
 	}
 	d.Close()
 
+	checkSubnetTCP(t, s, port, got)
 	checkUDPBridge(t, s, ip)
 	done := make(chan int)
 	go func() { done <- read(b) }()
@@ -230,7 +233,7 @@ func fakeUDPRelay(t *testing.T, tag byte) (int, chan struct{}) {
 						if err != nil {
 							return
 						}
-						if n < 10 || net.IP(buf[4:8]).String() != "100.64.0.7" || binary.BigEndian.Uint16(buf[8:]) != 443 {
+						if host := net.IP(buf[4:8]).String(); n < 10 || host != "100.64.0.7" && host != "10.1.11.7" || binary.BigEndian.Uint16(buf[8:]) != 443 {
 							return
 						}
 						buf[2] = 1
@@ -300,4 +303,54 @@ func checkUDPBridge(t *testing.T, s *stack.Stack, homeIP string) {
 	echo(second, "still here", "B")
 	rt.update(nil)
 	waitClosed(closedB)
+
+	rt.setSubnets([]subnet{{netip.MustParsePrefix("10.1.11.0/24"), a}}, nil)
+	echo(dial("10.1.11.7"), "subnet", "A")
+	rt.setSubnets(nil, nil)
+	rt.update(nil)
+	waitClosed(closedA)
+}
+
+func checkSubnetTCP(t *testing.T, s *stack.Stack, port int, got chan string) {
+	defer rt.setSubnets(nil, nil)
+	subnets := []subnet{{netip.MustParsePrefix("10.1.11.0/24"), port}}
+	rt.setSubnets(subnets, nil)
+	b := make([]byte, 4)
+	c, err := gonet.DialTCP(s, addr("10.1.11.227", 5432), ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.Write([]byte("psql"))
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != "psql" {
+		t.Fatal("subnet echo", err)
+	}
+	if g := <-got; g != "10.1.11.227:5432" {
+		t.Fatal("subnet socks target", g)
+	}
+	c.Close()
+
+	// This process stands in for a daemon that owns the flow's source port.
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	rt.setSubnets(subnets, []int{os.Getpid()})
+	c, err = gonet.DialTCPWithBind(context.Background(), s, addr("198.19.255.254", l.Addr().(*net.TCPAddr).Port),
+		addr("10.1.11.227", 5432), ipv4.ProtocolNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.Write([]byte("loop"))
+	if _, err := io.ReadFull(c, b); err == nil {
+		t.Fatal("daemon flow re-entered the subnet route")
+	}
+	select {
+	case g := <-got:
+		t.Fatal("daemon flow reached SOCKS", g)
+	default:
+	}
 }

@@ -50,6 +50,9 @@ type router struct {
 	direct map[string]target
 	ids    map[string]string
 	flows  map[*udpFlow]struct{}
+	// Accepted subnet routes and the daemons whose own traffic must bypass them.
+	subnets []subnet
+	daemons []int
 }
 
 func (r *router) update(m map[string]target) { r.updateWithAliases(m, nil) }
@@ -193,7 +196,7 @@ func (r *router) HandleTCP(c adapter.TCPConn) {
 		r.RLock()
 		t, ok := r.lookup(local)
 		r.RUnlock()
-		if !ok {
+		if !ok || isSubnetIP(local) && r.fromDaemon(true, id.RemotePort, id.LocalPort) {
 			return
 		}
 		d, e := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", t.Port), nil, &net.Dialer{Timeout: 10 * time.Second})

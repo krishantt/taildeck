@@ -1,6 +1,6 @@
 # TailDeck architecture
 
-This describes the macOS package shipped in [v0.4.0](https://github.com/krishantt/taildeck/releases/tag/v0.4.0). See the [roadmap](roadmap.md) for proposed changes.
+This describes the macOS package shipped in [v0.5.0](https://github.com/krishantt/taildeck/releases/tag/v0.5.0). See the [roadmap](roadmap.md) for proposed changes.
 
 ## Who owns each connection?
 
@@ -21,6 +21,12 @@ Suppose two networks both assign `100.64.0.7` to a NAS. Use the full name to cho
 5. The helper also installs individual IPv4 host routes for eligible direct addresses. When two managed profiles claim the same address, the router omits that direct route. Use full names when another VPN also uses the address.
 
 The package builds [FreeTunnel.swift](../FreeTunnel.swift) via [build.sh](../build.sh). The Network Extension sources are a separate experimental path. The shipping helper only routes selected destinations. It does not install an internet default route.
+
+## Subnet routes
+
+A profile with **Use subnet routes** on runs its daemon with `--accept-routes`. The app reads each peer’s `PrimaryRoutes`, keeps canonical private IPv4 ranges and drops any that overlap a local interface or another active network. The router sends matching destinations to that profile’s SOCKS port with the address unchanged. The helper validates the ranges again, checks them against the Mac’s interfaces on every update and installs them on the shared utun. A range that overlaps a newly joined network is withdrawn on the next update, within about 15 seconds.
+
+Userspace daemons do not bind their sockets around the Mac’s routes. Without a guard, a daemon that lacks a route, or that probes a peer’s private endpoint inside an accepted range, would send traffic back into the router indefinitely. For subnet destinations the router therefore asks macOS whether one of TailDeck’s own daemons owns the source port and refuses the flow if so.
 
 ## DNS conflicts and trust
 

@@ -27,15 +27,23 @@ func (r *router) lookup(local string) (target, bool) {
 	if !ok {
 		t, ok = r.direct[local]
 	}
+	if !ok {
+		t, ok = r.lookupSubnet(local)
+	}
 	return t, ok
 }
 
 func (r *router) forwardUDP(c adapter.UDPConn) {
 	id := c.ID()
 	local := id.LocalAddress.String()
+	subnet := isSubnetIP(local)
+	if subnet && r.fromDaemon(false, id.RemotePort, id.LocalPort) {
+		c.Close()
+		return
+	}
 	r.Lock()
 	t, ok := r.lookup(local)
-	if !ok || len(r.flows) >= maxUDPFlows || id.LocalPort == 0 || !isTailscalePeerIP(t.IP) {
+	if !ok || len(r.flows) >= maxUDPFlows || id.LocalPort == 0 || !subnet && !isTailscalePeerIP(t.IP) {
 		r.Unlock()
 		c.Close()
 		return

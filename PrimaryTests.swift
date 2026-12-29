@@ -12,6 +12,23 @@ import Foundation
     precondition(DNSConflicts(managed: [home], native: [work.uppercased()]).filteredSearch)
     precondition(DNSConflicts(managed: [home], native: [home]).blocked == [home])
     precondition(!DNSConflicts(managed: [home, healthy]).filteredSearch)
+    for text in ["10.0.0.0/8", "10.2.0.0/22", "172.16.0.0/12", "192.168.1.5/32"] {
+      precondition(Subnet(text) != nil, text)
+    }
+    for text in [
+      "0.0.0.0/0", "8.8.8.0/24", "10.0.0.0/7", "10.1.11.5/24", "172.0.0.0/8", "192.0.0.0/8",
+      "100.64.0.0/10", "198.19.0.0/16", "fd00::/8", "10.1.11.0", "",
+    ] { precondition(Subnet(text) == nil, text) }
+    let lan = Subnet(address: 0xC0A8_01FE, mask: 0xFFFF_FF00)
+    precondition(lan == Subnet("192.168.1.0/24"))
+    let issues = subnetIssues(
+      [
+        ("work", "10.1.11.0/24"), ("work", "10.1.0.0/16"), ("work", "10.2.0.0/22"),
+        ("work", "192.168.0.0/16"), ("work", "172.16.5.0/24"), ("home", "172.16.0.0/12"),
+      ], local: [lan])
+    precondition(Set(issues.keys) == ["192.168.0.0/16", "172.16.5.0/24", "172.16.0.0/12"])
+    precondition(issues["192.168.0.0/16"] == "Overlaps your local network")
+    precondition(!localSubnets().isEmpty)
     var health = RefreshHealth()
     health.record(true)
     let checked = health.lastSuccess

@@ -14,18 +14,23 @@ struct Profile: Codable, Identifiable {
   var customName: String?
   var title: String { customName ?? displayName ?? name }
   var hosts: [String: String] = [:]
+  // nil until the user chooses, so an accept-routes preference set by CLI survives.
+  var subnetRoutes: Bool?
 }
 struct Destination: Codable {
   let IP: String
   let Port: Int
   let NoSearch: Bool
   let UniqueShort: Bool
+  let Routes: [String]?
+  let Pids: [Int32]?
 }
 struct Status: Decodable {
   struct Peer: Decodable {
     let DNSName: String
     let TailscaleIPs: [String]?
     let Online: Bool?
+    let PrimaryRoutes: [String]?
   }
   let CurrentTailnet: Primary.Network?
   let BackendState: String
@@ -53,6 +58,7 @@ final class Session {
   var url: URL?
   var peers: [String: String] = [:]
   var onlinePeers: Set<String> = []
+  var routes: [String: [String]] = [:]
   var pendingSuffix: String?
   var polling = false
   var openLogin = false
@@ -253,21 +259,53 @@ final class Deck: ObservableObject {
     ) { [weak self] _ in self?.stopAll(preserveResume: true) }
   }
   @Published var conflicts = DNSConflicts()
+  @Published var blockedSubnets: [String: String] = [:]
+  private let preferences = DispatchQueue(label: "np.com.krishant.taildeck.preferences")
   func sync() {
     var map: [String: Destination] = [:]
     let live = extras.compactMap { sessions[$0.id] }.filter { $0.connected }
+    let accepting = extras.filter { $0.subnetRoutes == true }
+      .compactMap { sessions[$0.id] }.filter { $0.connected }
+    var offers = accepting.flatMap { s in
+      s.routes.values.joined().map { (network: s.socket, route: $0) }
+    }
+    if online, !offers.isEmpty {
+      offers += (primary?.Peer ?? [:]).values.flatMap { $0.PrimaryRoutes ?? [] }
+        .map { (network: "primary", route: $0) }
+    }
+    let issues = offers.isEmpty ? [:] : subnetIssues(offers, local: localSubnets())
+    if blockedSubnets != issues { blockedSubnets = issues }
+    let daemons = sessions.values.compactMap { $0.daemon?.processIdentifier }.sorted()
     let policy = DNSConflicts(managed: live.flatMap { $0.peers.keys },
       native: primary?.addresses ?? [])
     if conflicts != policy { conflicts = policy }
     for s in live {
       for (name, ip) in s.peers where !policy.blocked.contains(name) {
+        let routes = accepting.contains { $0 === s }
+          ? (s.routes[name] ?? []).filter { issues[$0] == nil } : []
         map[name] = Destination(IP: ip, Port: s.port, NoSearch: policy.filteredSearch,
-          UniqueShort: policy.filteredSearch && !policy.ambiguous.contains(name))
+          UniqueShort: policy.filteredSearch && !policy.ambiguous.contains(name),
+          Routes: routes.isEmpty ? nil : routes, Pids: routes.isEmpty ? nil : daemons)
       }
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
     tunnel.apply(map.isEmpty ? nil : try? encoder.encode(map))
+  }
+  func setSubnetRoutes(_ profile: Profile, _ on: Bool) {
+    guard let i = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
+    profiles[i].subnetRoutes = on
+    guard let session = sessions[profile.id] else { return }
+    preferences.async {
+      let p = process("tailscale", ["--socket=" + session.socket, "set", "--accept-routes=\(on)"])
+      do { try p.run() } catch { return }
+      p.waitUntilExit()
+      guard p.terminationStatus != 0 else { return }
+      DispatchQueue.main.async {
+        guard self.sessions[profile.id] === session else { return }
+        self.error = "Couldn’t update subnet routes for \(profile.title). Reconnect it to try again."
+      }
+    }
   }
   func saveResumeProfiles() {
     UserDefaults.standard.set(resumeProfiles.map(\.uuidString).sorted(), forKey: "resumeProfiles")
@@ -426,6 +464,7 @@ final class Deck: ObservableObject {
                 + ((SCDynamicStoreCopyLocalHostName(nil) as String?)
                   ?? String(ProcessInfo.processInfo.hostName.prefix { $0 != "." })),
             ]
+            if let accept = profile.subnetRoutes { args.append("--accept-routes=\(accept)") }
             if !profile.server.isEmpty { args.append("--login-server=" + profile.server) }
             let login = process("tailscale", args)
             let output = Pipe()
@@ -491,6 +530,7 @@ final class Deck: ObservableObject {
             s.message = "Connected"
             var peers: [String: String] = [:]
             var onlinePeers: Set<String> = []
+            var routes: [String: [String]] = [:]
             for peer in status.Peer?.values ?? [:].values {
               if let name = magicName(peer.DNSName, suffix: domain),
                 name.split(separator: ".", maxSplits: 1).last == Substring(domain),
@@ -498,10 +538,13 @@ final class Deck: ObservableObject {
               {
                 peers[name] = ip
                 if peer.Online == true { onlinePeers.insert(name) }
+                let offered = (peer.PrimaryRoutes ?? []).filter { Subnet($0) != nil }.sorted()
+                if !offered.isEmpty { routes[name] = offered }
               }
             }
             s.peers = peers
             s.onlinePeers = onlinePeers
+            s.routes = routes
             s.connected = true
           } else if s.url != nil {
             self.offerLogin(s, profile)
@@ -680,7 +723,7 @@ struct Panel: View {
   var listHeight: CGFloat {
     let devices = showPrimary ? (deck.primary?.addresses.count ?? 0) : 0
     let rows = (deck.primary == nil ? 0 : 52) + deck.extras.count * 56 + devices * 48
-    return CGFloat(min(390, rows + (expanded == nil ? 0 : 165)))
+    return CGFloat(min(390, rows + (expanded == nil ? 0 : 220)))
   }
   func deviceRow(_ endpoint: Endpoint, online: Bool) -> some View {
     HStack {
@@ -879,6 +922,26 @@ struct Panel: View {
       }
     }.font(.system(size: 15)).padding(20).frame(width: 420)
   }
+  @ViewBuilder func subnets(_ p: Profile, _ s: Session) -> some View {
+    let routes = Set(s.routes.values.joined()).sorted()
+    Toggle(
+      isOn: Binding(get: { p.subnetRoutes == true }, set: { deck.setSubnetRoutes(p, $0) })
+    ) {
+      Text("Use subnet routes").frame(maxWidth: .infinity, alignment: .leading)
+    }.toggleStyle(.switch).controlSize(.small)
+      .help("Let apps on this Mac reach the private networks behind this tailnet")
+    if routes.isEmpty {
+      Text("No private subnets advertised").font(.callout).foregroundStyle(.secondary)
+    }
+    ForEach(routes, id: \.self) { route in
+      let issue = p.subnetRoutes == true ? deck.blockedSubnets[route] : nil
+      HStack {
+        Text(route).monospacedDigit().textSelection(.enabled)
+        Spacer()
+        if let issue { Text("Skipped: " + issue).foregroundStyle(.orange) }
+      }.font(.callout).foregroundStyle(p.subnetRoutes == true ? .primary : .secondary)
+    }
+  }
   @ViewBuilder func row(_ p: Profile) -> some View {
     let s = deck.sessions[p.id]
     HStack {
@@ -936,6 +999,7 @@ struct Panel: View {
             Text("Last checked \(last.formatted(date: .abbreviated, time: .standard))")
               .font(.caption).foregroundStyle(.secondary)
           }
+          if s.connected { subnets(p, s) }
           ForEach(s.peers.keys.sorted(), id: \.self) { name in
             if let ip = s.peers[name] {
               deviceRow(

@@ -12,6 +12,7 @@ struct Primary: Decodable {
     let DNSName: String?
     let TailscaleIPs: [String]?
     let Online: Bool?
+    let PrimaryRoutes: [String]?
   }
   let BackendState: String
   let CurrentTailnet: Network?
@@ -237,6 +238,68 @@ struct DNSConflicts: Equatable {
       if matches.count > 1 { ambiguous.formUnion(matches) }
       if matches.filter({ $0 == name }).count > 1 { blocked.insert(name) }
     }
+  }
+}
+
+// A canonical private IPv4 range. The helper accepts nothing else.
+struct Subnet: Equatable {
+  let base: UInt32
+  let bits: Int
+  init?(_ text: String) {
+    let parts = text.components(separatedBy: "/")
+    var address = in_addr()
+    guard parts.count == 2, let bits = Int(parts[1]), (8...32).contains(bits),
+      inet_pton(AF_INET, parts[0], &address) == 1
+    else { return nil }
+    base = UInt32(bigEndian: address.s_addr)
+    self.bits = bits
+    guard base & ~Self.mask(bits) == 0,
+      base & Self.mask(8) == 0x0A00_0000
+        || (bits >= 12 && base & Self.mask(12) == 0xAC10_0000)
+        || (bits >= 16 && base & Self.mask(16) == 0xC0A8_0000)
+    else { return nil }
+  }
+  init(address: UInt32, mask: UInt32) {
+    base = address & mask
+    bits = mask.nonzeroBitCount
+  }
+  static func mask(_ bits: Int) -> UInt32 { bits == 0 ? 0 : UInt32.max << UInt32(32 - bits) }
+  func overlaps(_ other: Subnet) -> Bool {
+    let shared = Self.mask(min(bits, other.bits))
+    return base & shared == other.base & shared
+  }
+}
+
+// Explains each range that TailDeck must not route, keyed by the range.
+func subnetIssues(_ offers: [(network: String, route: String)], local: [Subnet]) -> [String: String] {
+  let parsed = offers.compactMap { offer in
+    Subnet(offer.route).map { (offer.network, offer.route, $0) }
+  }
+  var issues: [String: String] = [:]
+  for (network, route, subnet) in parsed {
+    if local.contains(where: subnet.overlaps) {
+      issues[route] = "Overlaps your local network"
+    } else if parsed.contains(where: { $0.0 != network && $0.2.overlaps(subnet) }) {
+      issues[route] = "Also offered by another network"
+    }
+  }
+  return issues
+}
+
+func localSubnets() -> [Subnet] {
+  var list: UnsafeMutablePointer<ifaddrs>?
+  guard getifaddrs(&list) == 0 else { return [] }
+  defer { freeifaddrs(list) }
+  func value(_ address: UnsafeMutablePointer<sockaddr>) -> UInt32 {
+    address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+      UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+    }
+  }
+  return sequence(first: list, next: { $0?.pointee.ifa_next }).compactMap { entry in
+    guard let entry = entry?.pointee, let address = entry.ifa_addr, let mask = entry.ifa_netmask,
+      address.pointee.sa_family == sa_family_t(AF_INET)
+    else { return nil }
+    return Subnet(address: value(address), mask: value(mask))
   }
 }
 

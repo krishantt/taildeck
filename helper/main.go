@@ -11,6 +11,7 @@ import (
 	"local/taildeck/helperdns"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
@@ -44,6 +45,30 @@ func validatePeerIP(s string) error {
 	return nil
 }
 
+// Subnet routes must be canonical private IPv4 ranges, never a default or public route.
+func validateSubnet(s string) error {
+	p, err := netip.ParsePrefix(s)
+	if err == nil && p.Addr().Is4() && p == p.Masked() && p.String() == s {
+		for _, private := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
+			if outer := netip.MustParsePrefix(private); p.Bits() >= outer.Bits() && outer.Contains(p.Addr()) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("invalid subnet route: %q", s)
+}
+
+// Drops subnet routes that overlap a network this Mac is attached to.
+func withoutLocal(routes []string, local []net.Addr) []string {
+	return slices.DeleteFunc(slices.Clone(routes), func(s string) bool {
+		p, err := netip.ParsePrefix(s)
+		return err == nil && slices.ContainsFunc(local, func(a net.Addr) bool {
+			l, err := netip.ParsePrefix(a.String())
+			return err == nil && p.Overlaps(l.Masked())
+		})
+	})
+}
+
 type searchPolicy struct{ disabled, filtered bool }
 
 func parseRequest(data []byte) ([]string, []string, searchPolicy, error) {
@@ -62,7 +87,11 @@ func parseRequest(data []byte) ([]string, []string, searchPolicy, error) {
 	seen := map[string]bool{}
 	ips := make([]string, 0, len(req.IPs))
 	for _, s := range req.IPs {
-		if err := validatePeerIP(s); err != nil {
+		validate := validatePeerIP
+		if strings.Contains(s, "/") {
+			validate = validateSubnet
+		}
+		if err := validate(s); err != nil {
 			return nil, nil, searchPolicy{}, err
 		}
 		if !seen[s] {
@@ -74,14 +103,21 @@ func parseRequest(data []byte) ([]string, []string, searchPolicy, error) {
 	return req.Names, ips, searchPolicy{req.NoSearch, req.Filtered}, nil
 }
 
-func syncHostRoutes(ifname string, installed map[string]bool, desired []string) {
+func routeKind(route string) string {
+	if strings.Contains(route, "/") {
+		return "-net"
+	}
+	return "-host"
+}
+
+func syncRoutes(ifname string, installed map[string]bool, desired []string) {
 	want := make(map[string]bool, len(desired))
 	for _, ip := range desired {
 		want[ip] = true
 	}
 	for ip := range installed {
 		if !want[ip] {
-			exec.Command("/sbin/route", "-n", "delete", "-host", ip, "-interface", ifname).Run()
+			exec.Command("/sbin/route", "-n", "delete", routeKind(ip), ip, "-interface", ifname).Run()
 			delete(installed, ip)
 		}
 	}
@@ -89,8 +125,8 @@ func syncHostRoutes(ifname string, installed map[string]bool, desired []string) 
 		if installed[ip] {
 			continue
 		}
-		if out, err := exec.Command("/sbin/route", "-n", "add", "-host", ip, "-interface", ifname).CombinedOutput(); err != nil {
-			log.Printf("skipping host route %s on %s: %v (%s)", ip, ifname, err, strings.TrimSpace(string(out)))
+		if out, err := exec.Command("/sbin/route", "-n", "add", routeKind(ip), ip, "-interface", ifname).CombinedOutput(); err != nil {
+			log.Printf("skipping route %s on %s: %v (%s)", ip, ifname, err, strings.TrimSpace(string(out)))
 			continue
 		}
 		installed[ip] = true
@@ -132,7 +168,7 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 	var lastNoSearch searchPolicy
 	defer func() {
 		if ifname != "" {
-			syncHostRoutes(ifname, installed, nil)
+			syncRoutes(ifname, installed, nil)
 		}
 	}()
 	for {
@@ -183,7 +219,11 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 			last = names
 			lastNoSearch = noSearch
 		}
-		syncHostRoutes(ifname, installed, ips)
+		local, err := net.InterfaceAddrs()
+		if err != nil {
+			return err
+		}
+		syncRoutes(ifname, installed, withoutLocal(ips, local))
 		if fresh {
 			_, _, e = c.WriteMsgUnix([]byte{1}, unix.UnixRights(int(device.File().Fd())), nil)
 		} else {

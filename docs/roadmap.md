@@ -1,6 +1,6 @@
 # TailDeck roadmap
 
-[0.4.0](https://github.com/krishantt/taildeck/releases/tag/v0.4.0) shipped outbound UDP for managed IPv4 peers. See [Architecture](architecture.md) for current behavior. The sequence below is proposed. Version numbers and dates remain open until the work is verified.
+[0.4.0](https://github.com/krishantt/taildeck/releases/tag/v0.4.0) shipped outbound UDP for managed IPv4 peers. [0.5.0](https://github.com/krishantt/taildeck/releases/tag/v0.5.0) added opt-in subnet routes. See [Architecture](architecture.md) for current behavior. The sequence below is proposed. Version numbers and dates remain open until the work is verified.
 
 ## Next priority — use an exit node
 
@@ -17,6 +17,7 @@ Offer one **Exit Node** picker with **None**, available nodes grouped by network
 
 ## Verification and distribution
 
+- Exercise subnet routes on a live Mac: TCP and UDP, a router whose own address is inside its advertised range, joining an overlapping LAN and route removal on disconnect.
 - Exercise UDP across two real networks with overlapping peer addresses. Check delayed responses, idle recovery, QUIC and Mosh over direct and relayed connections. Current [bridge tests](../router/bridge_test.go) use simulated SOCKS relays.
 - Check short names with an ISP search domain and duplicate device names on a live Mac. Verify cleanup after switching networks.
 - Evaluate Developer ID signing and notarization while retaining a local build path.

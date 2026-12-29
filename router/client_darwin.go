@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 	"local/taildeck/helperdns"
 	"net"
+	"net/netip"
 	"os"
 	"sort"
 	"strings"
@@ -42,6 +43,8 @@ func runClient() error {
 			target
 			NoSearch    bool
 			UniqueShort bool
+			Routes      []string
+			Pids        []int
 		}
 		if json.Unmarshal(scan.Bytes(), &entries) != nil {
 			return errors.New("Invalid route data")
@@ -49,6 +52,9 @@ func runClient() error {
 		m := make(map[string]target, len(entries))
 		noSearch := false
 		aliases := map[string]string{}
+		var subnets []subnet
+		var routes []string
+		var daemons []int
 		for name, entry := range entries {
 			m[name] = entry.target
 			short, suffix, ok := strings.Cut(name, ".")
@@ -56,12 +62,22 @@ func runClient() error {
 				aliases[short+"."+helperdns.FilteredSuffix] = name
 			}
 			noSearch = noSearch || entry.NoSearch
+			for _, route := range entry.Routes {
+				prefix, err := netip.ParsePrefix(route)
+				if err != nil {
+					return errors.New("Invalid subnet route")
+				}
+				subnets = append(subnets, subnet{prefix, entry.Port})
+				routes = append(routes, route)
+				daemons = entry.Pids
+			}
 		}
 		names := make([]string, 0, len(m))
 		for k := range m {
 			names = append(names, k)
 		}
 		sort.Strings(names)
+		rt.setSubnets(subnets, daemons)
 		rt.updateWithAliases(m, aliases)
 		c.SetDeadline(time.Now().Add(8 * time.Second))
 		req := struct {
@@ -69,7 +85,7 @@ func runClient() error {
 			Filtered bool     `json:"filtered,omitempty"`
 			Names    []string `json:"names"`
 			IPs      []string `json:"ips,omitempty"`
-		}{NoSearch: noSearch, Filtered: len(aliases) > 0, Names: names, IPs: rt.directIPs()}
+		}{NoSearch: noSearch, Filtered: len(aliases) > 0, Names: names, IPs: append(rt.directIPs(), routes...)}
 		if e = json.NewEncoder(c).Encode(req); e != nil {
 			return e
 		}
