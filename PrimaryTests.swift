@@ -2,6 +2,9 @@ import Foundation
 
 @main struct PrimaryTests {
   static func main() throws {
+    try routePlan()
+    try lifecycle()
+    try client()
     precondition(socksPortRange.lowerBound == 20000 && socksPortRange.upperBound == 49151)
     precondition(socksPortRange.contains(49151) && !socksPortRange.contains(49152))
     let home = "nas.home.ts.net", work = "nas.work.internal", healthy = "git.work.internal"
@@ -97,8 +100,8 @@ import Foundation
     precondition(DNSTrust.permits(zone, profile: nil, installed: [], legacy: [zone]))
     let fixture =
       #"{"BackendState":"Running","CurrentTailnet":{"Name":"home","MagicDNSEnabled":true},"Peer":{"1":{"DNSName":"nas.home.ts.net.","TailscaleIPs":["100.64.0.1"]}}}"#
-    func decode(_ text: String) throws -> Primary {
-      try JSONDecoder().decode(Primary.self, from: Data(text.utf8))
+    func decode(_ text: String) throws -> TailscaleStatus {
+      try JSONDecoder().decode(TailscaleStatus.self, from: Data(text.utf8))
     }
     let p = try decode(fixture)
     precondition(magicName("NAS.Home.TS.NET.", suffix: "home.ts.net") == "nas.home.ts.net")
@@ -110,15 +113,12 @@ import Foundation
     let stopped = try decode(up.replacingOccurrences(of: "Running", with: "Stopped"))
     precondition(reachable.peerOnline("nas.home.ts.net") && !p.peerOnline("nas.home.ts.net"))
     precondition(!stopped.peerOnline("nas.home.ts.net"))
-    let test = Probe(ip: "100.64.0.1", socket: "/test/sock")
-    precondition(test.args.first == "--socket=/test/sock" && test.args.last == test.ip)
-    precondition(Probe(ip: test.ip, socket: nil).args.first == "ping")
     let relay = "pong from nas (100.64.0.1) via DERP(sin) in 201ms"
-    precondition(Probe.summary(relay) == "Relay · 201ms")
+    precondition(TailscaleClient.pingSummary(relay) == "Relay · 201ms")
     precondition(
-      Probe.summary(relay + "\npong from nas (100.64.0.1) via 192.0.2.1:1234 in 3ms")
+      TailscaleClient.pingSummary(relay + "\npong from nas (100.64.0.1) via 192.0.2.1:1234 in 3ms")
         == "Direct · 3ms")
-    precondition(Probe.summary("timeout waiting for pong") == "No reply")
+    precondition(TailscaleClient.pingSummary("timeout waiting for pong") == "No reply")
     precondition(
       p.addresses == ["nas.home.ts.net"] && p.command(true) == nil && p.command(false) == ["down"])
     let off = try decode(fixture.replacingOccurrences(of: "Running", with: "Stopped"))
@@ -127,9 +127,6 @@ import Foundation
     precondition(!signedOut.hasAccount)
     let empty = try decode(#"{"BackendState":"Stopped"}"#)
     precondition(!empty.hasAccount)
-    precondition(
-      Primary.signedIn(at: URL(fileURLWithPath: "/missing/Tailscale.app/Contents/MacOS/Tailscale"))
-        == nil)
     precondition(off.addresses.isEmpty && off.command(true) == ["up"])
     let ip = try decode(fixture.replacingOccurrences(of: "true", with: "false"))
     precondition(ip.addresses == ["100.64.0.1"])
@@ -149,7 +146,7 @@ import Foundation
     std.set(newer, forKey: "profiles")
     precondition(loadProfilesData(standard: std, legacy: old) == newer)
     if CommandLine.arguments.contains("--live") {
-      let native = try JSONDecoder().decode(Primary.self, from: Primary.run())
+      guard let native = TailscaleClient.native.status() else { return print("no native app") }
       print(native.BackendState, native.addresses.count, "native peers")
       struct Existing: Decodable { let id: UUID }
       let data =
@@ -162,5 +159,139 @@ import Foundation
       }
       print(matches.count, "matching profiles out of", profiles.count)
     }
+  }
+
+  static func status(_ json: String) throws -> TailscaleStatus {
+    try JSONDecoder().decode(TailscaleStatus.self, from: Data(json.utf8))
+  }
+
+  static func routePlan() throws {
+    func json(_ plan: RoutePlan) throws -> NSDictionary {
+      try JSONSerialization.jsonObject(with: plan.payload!) as! NSDictionary
+    }
+    let router = "router.shared.internal", lan = [Subnet("192.168.1.0/24")!]
+    let work = RoutePlan.Network(
+      id: "work", port: 21111, peers: [router: "100.64.0.1", "db.work.internal": "100.64.0.2"],
+      subnets: ["10.1.11.0/24", "172.16.0.0/16", "192.168.0.0/16"])
+    let home = RoutePlan.Network(
+      id: "home", port: 22222, peers: [router: "100.64.0.1"], subnets: ["172.16.5.0/24"])
+    let plan = RoutePlan(networks: [work, home], native: nil, local: lan, daemons: [9, 7])
+    // A duplicate router name loses its name, not the subnets behind it.
+    precondition(plan.conflicts.blocked == [router])
+    precondition(
+      plan.skippedSubnets == [
+        "172.16.0.0/16": "Also offered by another network",
+        "172.16.5.0/24": "Also offered by another network",
+        "192.168.0.0/16": "Overlaps your local network",
+      ])
+    let expected: NSDictionary = [
+      "names": ["db.work.internal": ["IP": "100.64.0.2", "Port": 21111, "UniqueShort": true] as NSDictionary],
+      "noSearch": true, "subnets": ["10.1.11.0/24": 21111], "daemons": [7, 9],
+    ]
+    let actual = try json(plan)
+    precondition(actual == expected, "\(actual)")
+
+    // Subnets alone still route when every name is a duplicate.
+    let bare = RoutePlan.Network(
+      id: "bare", port: 23333, peers: [router: "100.64.0.1"], subnets: ["10.9.0.0/16"])
+    let only = try json(RoutePlan(networks: [bare, home], native: nil, local: [], daemons: [7]))
+    precondition((only["names"] as! NSDictionary).count == 0)
+    precondition(only["subnets"] as! NSDictionary == ["10.9.0.0/16": 23333, "172.16.5.0/24": 22222])
+
+    // The official app owns its subnets while it is connected.
+    let native = #"{"BackendState":"Running","Peer":{"1":{"PrimaryRoutes":["10.9.1.0/24"]}}}"#
+    for (state, skipped) in [("Running", 1), ("Stopped", 0)] {
+      let app = try status(native.replacingOccurrences(of: "Running", with: state))
+      let result = RoutePlan(networks: [bare], native: app, local: [], daemons: [])
+      precondition(result.skippedSubnets.filter { $0.key == "10.9.0.0/16" }.count == skipped)
+    }
+    // Without subnets the payload must not change when a daemon restarts.
+    let plain = RoutePlan.Network(id: "p", port: 1, peers: ["a.home.ts.net": "100.64.0.3"], subnets: [])
+    precondition(
+      RoutePlan(networks: [plain], native: nil, local: [], daemons: [1]).payload
+        == RoutePlan(networks: [plain], native: nil, local: [], daemons: [2]).payload)
+    precondition(RoutePlan(networks: [], native: nil, local: [], daemons: [1]).payload == nil)
+  }
+
+  static func lifecycle() throws {
+    let page = URL(string: "https://login.tailscale.com/a/1")!
+    let waiting = try status(#"{"BackendState":"NeedsLogin"}"#)
+    let asking = try status(#"{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/1"}"#)
+    let up = try status(
+      #"{"BackendState":"Running","CurrentTailnet":{"Name":"w","MagicDNSSuffix":"work.internal"},"Peer":{"1":{"DNSName":"nas.work.internal.","TailscaleIPs":["fd7a::1","100.64.0.1"],"Online":true},"2":{"DNSName":"evil.other.internal.","TailscaleIPs":["100.64.0.2"],"PrimaryRoutes":["10.1.11.0/24","0.0.0.0/0","8.8.8.0/24"]}}}"#)
+    func see(_ l: inout ProfileLifecycle, _ s: TailscaleStatus?, failed: Bool = false, trust: Bool = true) -> URL? {
+      l.observe(s, loginFailed: failed) { _ in trust }
+    }
+    // Adding a profile opens the sign-in page once.
+    var added = ProfileLifecycle(customServer: false, opensBrowser: true)
+    precondition(added.state.label == "Starting…")
+    precondition(see(&added, waiting) == nil && added.state.label == "Preparing sign-in…")
+    precondition(see(&added, asking) == page && added.signInURL == page && !added.opensBrowser)
+    precondition(see(&added, asking) == nil && added.offered(page) == nil)
+    precondition(see(&added, waiting) == nil && added.signInURL == page)
+    precondition(see(&added, up) == nil && added.healthy && added.signInURL == nil)
+    precondition(added.peers == ["nas.work.internal": "100.64.0.1"])
+    precondition(added.onlinePeers == ["nas.work.internal"] && added.subnets == ["10.1.11.0/24"])
+    precondition(added.offered(page) == nil && added.connected)
+    // Failed polls keep the last snapshot and only mark it stale.
+    for _ in 0..<3 { _ = see(&added, nil) }
+    precondition(added.connected && !added.healthy && added.peers.count == 1)
+    // Reconnecting a saved profile never opens the browser by itself.
+    var saved = ProfileLifecycle(customServer: false)
+    precondition(see(&saved, asking) == nil && saved.signInURL == page)
+    // Only a chosen custom server may open another host.
+    let other = URL(string: "https://headscale.example.com/a")!
+    var official = ProfileLifecycle(customServer: false, opensBrowser: true)
+    precondition(official.offered(other) == nil && official.signInURL == other)
+    var custom = ProfileLifecycle(customServer: true, opensBrowser: true)
+    precondition(custom.offered(other) == other)
+    var plain = ProfileLifecycle(customServer: true, opensBrowser: true)
+    let insecure = try status(#"{"BackendState":"NeedsLogin","AuthURL":"http://headscale.example.com"}"#)
+    precondition(see(&plain, insecure) == nil && plain.signInURL == nil && plain.opensBrowser)
+    precondition(see(&plain, waiting, failed: true) == nil && plain.state == .loginFailed && !plain.opensBrowser)
+    // Nothing is exposed for routing before DNS trust.
+    var untrusted = ProfileLifecycle(customServer: false)
+    precondition(see(&untrusted, up, trust: false) == nil && untrusted.pendingSuffix == "work.internal")
+    precondition(!untrusted.connected && untrusted.peers.isEmpty)
+    let nameless = try status(#"{"BackendState":"Running","CurrentTailnet":{"Name":"w"}}"#)
+    precondition(see(&untrusted, nameless) == nil && untrusted.state == .invalidSuffix)
+    var launching = ProfileLifecycle(customServer: false)
+    for _ in 0..<3 { precondition(launching.mayRelaunch); launching.launched() }
+    precondition(!launching.mayRelaunch && !added.mayRelaunch)
+  }
+
+  static func client() throws {
+    // A shell script stands in for the Tailscale program.
+    let script = FileManager.default.temporaryDirectory.appendingPathComponent("td-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: script) }
+    try #"""
+      #!/bin/sh
+      [ "$1" = "--socket=/s" ] || { echo "native $TAILSCALE_BE_CLI $*"; exit 0; }
+      shift
+      case "$1" in
+        status) echo '{"BackendState":"Running"}' ;;
+        ping) echo "pong from nas ($4) via 192.0.2.1:1 in 3ms" ;;
+        up) echo '{"AuthURL":"http://no.example"}'; sleep 0.2; echo '{"AuthURL":"https://yes.example"}'; exit 3 ;;
+        hang) exec sleep 20 ;;
+        *) exit 1 ;;
+      esac
+      """#.write(to: script, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+    let managed = TailscaleClient(executable: script, socket: "/s")
+    precondition(managed.status()?.connected == true && managed.ping("100.64.0.1") == "Direct · 3ms")
+    precondition(!managed.succeeds(["set"]) && managed.succeeds(["status"]))
+    let start = Date()
+    precondition(!managed.run(["hang"], timeout: 0.3).succeeded && Date().timeIntervalSince(start) < 5)
+    let offered = DispatchSemaphore(value: 0)
+    let login = try managed.logIn([]) { url in
+      precondition(url.absoluteString == "https://yes.example")
+      offered.signal()
+    }
+    precondition(offered.wait(timeout: .now() + 5) == .success)
+    login.waitUntilExit()
+    precondition(login.terminationStatus == 3)
+    let native = TailscaleClient(executable: script, socket: nil)
+    precondition(String(decoding: native.run(["down"]).output, as: UTF8.self) == "native 1 down\n")
+    precondition(TailscaleClient(executable: URL(fileURLWithPath: "/missing"), socket: nil).status() == nil)
   }
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"golang.org/x/sys/unix"
 	"local/taildeck/helperdns"
+	"local/taildeck/route"
 	"net"
 	"net/netip"
 	"os"
@@ -14,6 +15,37 @@ import (
 	"strings"
 	"time"
 )
+
+// routePlan is the app's RoutePlan payload, one JSON object per line.
+type routePlan struct {
+	Names map[string]struct {
+		target
+		UniqueShort bool
+	}
+	NoSearch bool
+	Subnets  map[string]int
+	Daemons  []int
+}
+
+func (p routePlan) tables() (map[string]target, map[string]string, []subnet, error) {
+	names, aliases := make(map[string]target, len(p.Names)), map[string]string{}
+	for name, entry := range p.Names {
+		names[name] = entry.target
+		short, suffix, ok := strings.Cut(name, ".")
+		if ok && entry.UniqueShort && helperdns.IsPrivateSearchSuffix(suffix) {
+			aliases[short+"."+helperdns.FilteredSuffix] = name
+		}
+	}
+	var subnets []subnet
+	for text, port := range p.Subnets {
+		prefix, err := netip.ParsePrefix(text)
+		if err != nil {
+			return nil, nil, nil, errors.New("Invalid subnet route")
+		}
+		subnets = append(subnets, subnet{prefix, port})
+	}
+	return names, aliases, subnets, nil
+}
 
 func runClient() error {
 	c, e := net.DialUnix("unix", nil, &net.UnixAddr{Name: "/var/run/np.com.krishant.taildeck.helper.sock", Net: "unix"})
@@ -39,53 +71,27 @@ func runClient() error {
 	scan.Buffer(nil, 1024*1024)
 	first := true
 	for scan.Scan() {
-		var entries map[string]struct {
-			target
-			NoSearch    bool
-			UniqueShort bool
-			Routes      []string
-			Pids        []int
-		}
-		if json.Unmarshal(scan.Bytes(), &entries) != nil {
+		var plan routePlan
+		if json.Unmarshal(scan.Bytes(), &plan) != nil {
 			return errors.New("Invalid route data")
 		}
-		m := make(map[string]target, len(entries))
-		noSearch := false
-		aliases := map[string]string{}
-		var subnets []subnet
-		var routes []string
-		var daemons []int
-		for name, entry := range entries {
-			m[name] = entry.target
-			short, suffix, ok := strings.Cut(name, ".")
-			if ok && entry.UniqueShort && helperdns.IsPrivateSearchSuffix(suffix) {
-				aliases[short+"."+helperdns.FilteredSuffix] = name
-			}
-			noSearch = noSearch || entry.NoSearch
-			for _, route := range entry.Routes {
-				prefix, err := netip.ParsePrefix(route)
-				if err != nil {
-					return errors.New("Invalid subnet route")
-				}
-				subnets = append(subnets, subnet{prefix, entry.Port})
-				routes = append(routes, route)
-				daemons = entry.Pids
-			}
+		m, aliases, subnets, err := plan.tables()
+		if err != nil {
+			return err
 		}
 		names := make([]string, 0, len(m))
 		for k := range m {
 			names = append(names, k)
 		}
 		sort.Strings(names)
-		rt.setSubnets(subnets, daemons)
+		rt.setSubnets(subnets, plan.Daemons)
 		rt.updateWithAliases(m, aliases)
 		c.SetDeadline(time.Now().Add(8 * time.Second))
-		req := struct {
-			NoSearch bool     `json:"noSearch,omitempty"`
-			Filtered bool     `json:"filtered,omitempty"`
-			Names    []string `json:"names"`
-			IPs      []string `json:"ips,omitempty"`
-		}{NoSearch: noSearch, Filtered: len(aliases) > 0, Names: names, IPs: append(rt.directIPs(), routes...)}
+		routes := rt.directIPs()
+		for prefix := range plan.Subnets {
+			routes = append(routes, prefix)
+		}
+		req := route.Request{NoSearch: plan.NoSearch, Filtered: len(aliases) > 0, Names: names, Routes: routes}
 		if e = json.NewEncoder(c).Encode(req); e != nil {
 			return e
 		}
@@ -117,7 +123,7 @@ func runClient() error {
 						os.Exit(1)
 					}
 					if n > 4 && pkt[3] == unix.AF_INET {
-						input(pkt[4:n])
+						cur.in <- pkt[4:n]
 					}
 				}
 			}()
@@ -125,10 +131,7 @@ func runClient() error {
 				pkt := make([]byte, 1504)
 				pkt[3] = unix.AF_INET
 				for {
-					n := read(pkt[4:])
-					if n == 0 {
-						return
-					}
+					n := copy(pkt[4:], <-cur.out)
 					if _, err := f.Write(pkt[:4+n]); err != nil {
 						os.Exit(1)
 					}

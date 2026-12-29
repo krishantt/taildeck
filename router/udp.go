@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
+	"local/taildeck/route"
 )
 
 const maxUDPFlows = 256
@@ -43,7 +44,7 @@ func (r *router) forwardUDP(c adapter.UDPConn) {
 	}
 	r.Lock()
 	t, ok := r.lookup(local)
-	if !ok || len(r.flows) >= maxUDPFlows || id.LocalPort == 0 || !subnet && !isTailscalePeerIP(t.IP) {
+	if !ok || len(r.flows) >= maxUDPFlows || id.LocalPort == 0 || !subnet && !route.IsPeer(t.IP) {
 		r.Unlock()
 		c.Close()
 		return

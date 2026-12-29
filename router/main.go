@@ -1,14 +1,8 @@
-// Package main builds as a c-archive bridging NEPacketTunnelProvider packets into a userspace stack.
+// Package main forwards utun packets for selected destinations into per-profile SOCKS proxies.
 package main
-
-/*
-#include <stdlib.h>
-*/
-import "C"
 
 import (
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -18,26 +12,16 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unsafe"
 
 	"github.com/miekg/dns"
 	"github.com/xjasonlyu/tun2socks/v2/core"
 	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
 	"github.com/xjasonlyu/tun2socks/v2/core/device/iobased"
 	"golang.org/x/net/proxy"
-	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"local/taildeck/route"
 )
 
 const dnsIP = "198.19.255.253"
-
-const magicDNSIP = "100.100.100.100"
-
-var _, tailscaleNet, _ = net.ParseCIDR("100.64.0.0/10")
-
-func isTailscalePeerIP(s string) bool {
-	ip4 := net.ParseIP(s).To4()
-	return ip4 != nil && ip4.String() == s && tailscaleNet.Contains(ip4) && s != magicDNSIP && s != "100.64.0.0" && s != "100.127.255.255"
-}
 
 type target struct {
 	IP   string
@@ -77,7 +61,7 @@ func (r *router) updateWithAliases(m map[string]target, aliases map[string]strin
 		}
 		r.names[strings.ToLower(name)+"."] = ip
 		r.routes[ip] = t
-		if isTailscalePeerIP(t.IP) && !ambiguous[t.IP] {
+		if route.IsPeer(t.IP) && !ambiguous[t.IP] {
 			if prev, exists := r.direct[t.IP]; exists && prev.Port != t.Port {
 				delete(r.direct, t.IP)
 				ambiguous[t.IP] = true
@@ -219,127 +203,31 @@ func (r *router) HandleTCP(c adapter.TCPConn) {
 }
 
 // pipe is the link between the stack and the packet flow: in carries packets to the stack, out from it.
-type pipe struct {
-	in, out chan []byte
-	done    chan struct{}
-	stack   *stack.Stack
-}
+type pipe struct{ in, out chan []byte }
 
-func (p *pipe) Read(b []byte) (int, error) {
-	select {
-	case x := <-p.in:
-		return copy(b, x), nil
-	case <-p.done:
-		return 0, io.EOF
-	}
-}
+func (p *pipe) Read(b []byte) (int, error) { return copy(b, <-p.in), nil }
 func (p *pipe) Write(b []byte) (int, error) {
-	select {
-	case p.out <- append([]byte(nil), b...):
-		return len(b), nil
-	case <-p.done:
-		return 0, io.EOF
-	}
+	p.out <- append([]byte(nil), b...)
+	return len(b), nil
 }
 
 var (
-	mu  sync.Mutex
 	cur *pipe
 	rt  = &router{ids: map[string]string{}}
 )
 
-func current() *pipe { mu.Lock(); defer mu.Unlock(); return cur }
-
 func start() bool {
-	mu.Lock()
-	defer mu.Unlock()
-	if cur != nil {
-		return true
-	}
-	p := &pipe{in: make(chan []byte, 256), out: make(chan []byte, 256), done: make(chan struct{})}
+	p := &pipe{in: make(chan []byte, 256), out: make(chan []byte, 256)}
 	ep, e := iobased.New(p, 1500, 0)
 	if e != nil {
 		return false
 	}
-	if p.stack, e = core.CreateStack(&core.Config{LinkEndpoint: ep, TransportHandler: rt}); e != nil {
+	if _, e = core.CreateStack(&core.Config{LinkEndpoint: ep, TransportHandler: rt}); e != nil {
 		return false
 	}
 	cur = p
 	return true
 }
-
-func update(b []byte) bool {
-	var m map[string]target
-	if json.Unmarshal(b, &m) != nil {
-		return false
-	}
-	rt.update(m)
-	return true
-}
-
-func input(b []byte) {
-	if p := current(); p != nil {
-		select {
-		case p.in <- b:
-		case <-p.done:
-		}
-	}
-}
-
-func read(b []byte) int {
-	p := current()
-	if p == nil {
-		return 0
-	}
-	select {
-	case x := <-p.out:
-		return copy(b, x)
-	case <-p.done:
-		return 0
-	}
-}
-
-func stop() {
-	mu.Lock()
-	p := cur
-	cur = nil
-	mu.Unlock()
-	if p != nil {
-		close(p.done)
-		rt.update(nil)
-		p.stack.Close()
-		p.stack.Wait()
-	}
-}
-
-//export TDStart
-func TDStart() C.int {
-	if start() {
-		return 1
-	}
-	return 0
-}
-
-//export TDUpdate
-func TDUpdate(s *C.char) { update([]byte(C.GoString(s))) }
-
-//export TDInput
-func TDInput(data unsafe.Pointer, length C.int) {
-	if data != nil && length > 0 {
-		input(C.GoBytes(data, length))
-	}
-}
-
-//export TDRead
-func TDRead(buf unsafe.Pointer, capacity C.int) C.int {
-	if buf == nil || capacity <= 0 {
-		return 0
-	}
-	return C.int(read(unsafe.Slice((*byte)(buf), int(capacity))))
-}
-
-//export TDStop
-func TDStop() { stop() }
 
 func main() {
 	if err := runClient(); err != nil {

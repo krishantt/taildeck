@@ -23,7 +23,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 )
 
-// client plays the macOS side: a stack whose raw IPv4 packets go through input/read.
+// client plays the macOS side: a stack whose raw IPv4 packets go through the pipe.
 func client(t *testing.T) *stack.Stack {
 	s := stack.New(stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol},
@@ -45,19 +45,14 @@ func client(t *testing.T) *stack.Stack {
 				return
 			}
 			v := pkt.ToView()
-			input(append([]byte(nil), v.AsSlice()...))
+			cur.in <- append([]byte(nil), v.AsSlice()...)
 			v.Release()
 			pkt.DecRef()
 		}
 	}()
 	go func() {
-		buf := make([]byte, 1500)
-		for {
-			n := read(buf)
-			if n == 0 {
-				return
-			}
-			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), buf[:n]...))})
+		for data := range cur.out {
+			pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(data)})
 			ep.InjectInbound(ipv4.ProtocolNumber, pkt)
 			pkt.DecRef()
 		}
@@ -108,9 +103,7 @@ func TestBridge(t *testing.T) {
 		t.Fatal("start")
 	}
 	port, got := fakeSocks(t)
-	if !update([]byte(`{"nas.home.ts.net":{"IP":"100.64.0.7","Port":` + strconv.Itoa(port) + `}}`)) {
-		t.Fatal("update")
-	}
+	rt.update(map[string]target{"nas.home.ts.net": {"100.64.0.7", port}})
 	s := client(t)
 	q, _ := new(dns.Msg).SetQuestion("nas.home.ts.net.", dns.TypeA).Pack()
 
@@ -179,20 +172,6 @@ func TestBridge(t *testing.T) {
 
 	checkSubnetTCP(t, s, port, got)
 	checkUDPBridge(t, s, ip)
-	done := make(chan int)
-	go func() { done <- read(b) }()
-	stop()
-	select {
-	case n := <-done:
-		if n != 0 {
-			// a queued packet may win the race; the next read must see the stop
-			if read(b) != 0 {
-				t.Fatal("read after stop")
-			}
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("read did not unblock on stop")
-	}
 }
 
 // fakeUDPRelay tags each response to identify the selected profile.

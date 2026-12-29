@@ -4,7 +4,7 @@ This describes the macOS package shipped in [v0.5.0](https://github.com/krishant
 
 ## Who owns each connection?
 
-The menu app can reuse the signed-in account in the official Tailscale app. [Primary.swift](../Primary.swift) reads its CLI status and sends connect or disconnect commands. The official app owns that network’s routes. A managed profile matching the primary suffix stays visible but cannot start a duplicate connection.
+The menu app can reuse the signed-in account in the official Tailscale app. [TailscaleClient.swift](../TailscaleClient.swift) runs the command line for both the official app and managed daemons. The official app owns that network’s routes. A managed profile matching the primary suffix stays visible but cannot start a duplicate connection.
 
 For each managed profile, [Taildeck.swift](../Taildeck.swift) starts a userspace Tailscale daemon with its own state directory, Unix socket and loopback SOCKS5 listener. Each profile registers a separate device on its network. Profiles and reconnect preferences live in UserDefaults. Sign-in state lives under `~/.taildeck/<profile UUID>/`. Removing a profile leaves that state and the remote registration intact.
 
@@ -20,7 +20,15 @@ Suppose two networks both assign `100.64.0.7` to a NAS. Use the full name to cho
 4. The router receives packets from utun and uses the destination to select the profile. TCP uses SOCKS5 CONNECT. [UDP](../router/udp.go) keeps a SOCKS5 UDP association per flow and discards replies from unexpected peers. A changed or withdrawn route cancels the affected associations.
 5. The helper also installs individual IPv4 host routes for eligible direct addresses. When two managed profiles claim the same address, the router omits that direct route. Use full names when another VPN also uses the address.
 
-The package builds [FreeTunnel.swift](../FreeTunnel.swift) via [build.sh](../build.sh). The Network Extension sources are a separate experimental path. The shipping helper only routes selected destinations. It does not install an internet default route.
+[Tunnel.swift](../Tunnel.swift) runs the router. The helper only routes selected destinations and never installs an internet default route.
+
+## Where decisions live
+
+- [RoutePlan.swift](../RoutePlan.swift) turns one snapshot of the connected networks into the routes to install and a reason for each one skipped.
+- [ProfileLifecycle.swift](../ProfileLifecycle.swift) turns each status poll into a profile’s state and says when to open a sign-in page. `Deck` in [Taildeck.swift](../Taildeck.swift) owns the processes and carries this out.
+- [route/request.go](../route/request.go) defines and validates the router’s request. The helper runs that validation itself, as root.
+
+The [glossary](../GLOSSARY.md) names these concepts. [ADR 0001](adr/0001-remove-network-extension.md) explains why there is no Network Extension build.
 
 ## Subnet routes
 

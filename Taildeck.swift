@@ -17,52 +17,17 @@ struct Profile: Codable, Identifiable {
   // nil until the user chooses, so an accept-routes preference set by CLI survives.
   var subnetRoutes: Bool?
 }
-struct Destination: Codable {
-  let IP: String
-  let Port: Int
-  let NoSearch: Bool
-  let UniqueShort: Bool
-  let Routes: [String]?
-  let Pids: [Int32]?
-}
-struct Status: Decodable {
-  struct Peer: Decodable {
-    let DNSName: String
-    let TailscaleIPs: [String]?
-    let Online: Bool?
-    let PrimaryRoutes: [String]?
-  }
-  let CurrentTailnet: Primary.Network?
-  let BackendState: String
-  let AuthURL: String?
-  let Peer: [String: Peer]?
-}
-func process(_ name: String, _ args: [String]) -> Process {
-  let p = Process()
-  p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent(
-    name)
-  p.arguments = args
-  p.standardOutput = FileHandle.nullDevice
-  p.standardError = FileHandle.nullDevice
-  return p
-}
 final class Session {
   var daemon: Process?
   var port = 0
-  var health = RefreshHealth()
-  var attempts = 0
+  var lifecycle: ProfileLifecycle
   let socket: String
+  var client: TailscaleClient { .managed(socket) }
   var login: Process?
-  var message = "Starting…"
-  var connected = false
-  var url: URL?
-  var peers: [String: String] = [:]
-  var onlinePeers: Set<String> = []
-  var routes: [String: [String]] = [:]
-  var pendingSuffix: String?
   var polling = false
-  var openLogin = false
-  init(_ profile: Profile) throws {
+  init(_ profile: Profile, opensBrowser: Bool) throws {
+    lifecycle = ProfileLifecycle(
+      customServer: !profile.server.isEmpty, opensBrowser: opensBrowser)
     let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
       ".taildeck/" + profile.id.uuidString)
     try FileManager.default.createDirectory(
@@ -70,11 +35,11 @@ final class Session {
     socket = dir.path + "/sock"
   }
   func launch(excluding reserved: Set<Int>) throws {
-    attempts += 1
+    lifecycle.launched()
     port = try availablePort(excluding: reserved)
     let dir = URL(fileURLWithPath: socket).deletingLastPathComponent()
     let daemon = process(
-      "tailscaled",
+      bundledTool("tailscaled"),
       [
         "--socket=" + socket, "--statedir=" + dir.path, "--tun=userspace-networking",
         "--socks5-server=127.0.0.1:\(port)", "--no-logs-no-support",
@@ -95,8 +60,7 @@ final class Session {
     guard ps.terminationStatus == 0 else {
       throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
     }
-    let executable = Bundle.main.executableURL!.deletingLastPathComponent()
-      .appendingPathComponent("tailscaled").path
+    let executable = bundledTool("tailscaled").path
     let prefix = executable + " --socket=" + socket
     return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
       .compactMap { line in
@@ -159,7 +123,7 @@ final class Deck: ObservableObject {
   @Published var ready = false
   @Published var error = ""
   @Published var loginItemEnabled = SMAppService.mainApp.status == .enabled
-  @Published var primary: Primary?
+  @Published var primary: TailscaleStatus?
   @Published var changing = false
   @Published var checked = false
   var request = 0
@@ -168,7 +132,7 @@ final class Deck: ObservableObject {
   var hasRows: Bool { primary != nil || !extras.isEmpty }
   var allOn: Bool {
     hasRows && (primary == nil || online)
-      && extras.filter { !matchesPrimary($0) }.allSatisfy { sessions[$0.id]?.connected == true }
+      && extras.filter { !matchesPrimary($0) }.allSatisfy { sessions[$0.id]?.lifecycle.connected == true }
   }
   private var cleanupQueues: [UUID: DispatchQueue] = [:]
   var saved: [UUID: String] = [:]
@@ -188,8 +152,8 @@ final class Deck: ObservableObject {
     let token = request
     checking = true
     DispatchQueue.global().async {
-      if let command { _ = try? Primary.run(command) }
-      let result = Primary.signedIn()
+      if let command { TailscaleClient.native.succeeds(command) }
+      let result = TailscaleClient.native.status().flatMap { $0.hasAccount ? $0 : nil }
       DispatchQueue.main.async {
         guard token == self.request else { return }
         let firstCheck = !self.checked
@@ -218,7 +182,7 @@ final class Deck: ObservableObject {
   @Published var approving = false
   private let legacyDomains = DNSTrust.legacy()
   func trust(_ profile: Profile, domain: String) {
-    guard !approving, let session = sessions[profile.id], session.pendingSuffix == domain else {
+    guard !approving, let session = sessions[profile.id], session.lifecycle.pendingSuffix == domain else {
       return
     }
     approving = true
@@ -227,7 +191,7 @@ final class Deck: ObservableObject {
       let approved = DNSTrust.approve(domain)
       DispatchQueue.main.async {
         self.approving = false
-        guard self.sessions[profile.id] === session, session.pendingSuffix == domain,
+        guard self.sessions[profile.id] === session, session.lifecycle.pendingSuffix == domain,
           let i = self.profiles.firstIndex(where: { $0.id == profile.id })
         else { return }
         guard approved else {
@@ -259,48 +223,28 @@ final class Deck: ObservableObject {
     ) { [weak self] _ in self?.stopAll(preserveResume: true) }
   }
   @Published var conflicts = DNSConflicts()
-  @Published var blockedSubnets: [String: String] = [:]
+  @Published var skippedSubnets: [String: String] = [:]
   private let preferences = DispatchQueue(label: "np.com.krishant.taildeck.preferences")
   func sync() {
-    var map: [String: Destination] = [:]
-    let live = extras.compactMap { sessions[$0.id] }.filter { $0.connected }
-    let accepting = extras.filter { $0.subnetRoutes == true }
-      .compactMap { sessions[$0.id] }.filter { $0.connected }
-    var offers = accepting.flatMap { s in
-      s.routes.values.joined().map { (network: s.socket, route: $0) }
+    let networks = extras.compactMap { profile -> RoutePlan.Network? in
+      guard let s = sessions[profile.id], s.lifecycle.connected else { return nil }
+      return RoutePlan.Network(
+        id: s.socket, port: s.port, peers: s.lifecycle.peers,
+        subnets: profile.subnetRoutes == true ? s.lifecycle.subnets : [])
     }
-    if online, !offers.isEmpty {
-      offers += (primary?.Peer ?? [:]).values.flatMap { $0.PrimaryRoutes ?? [] }
-        .map { (network: "primary", route: $0) }
-    }
-    let issues = offers.isEmpty ? [:] : subnetIssues(offers, local: localSubnets())
-    if blockedSubnets != issues { blockedSubnets = issues }
-    let daemons = sessions.values.compactMap { $0.daemon?.processIdentifier }.sorted()
-    let policy = DNSConflicts(managed: live.flatMap { $0.peers.keys },
-      native: primary?.addresses ?? [])
-    if conflicts != policy { conflicts = policy }
-    for s in live {
-      for (name, ip) in s.peers where !policy.blocked.contains(name) {
-        let routes = accepting.contains { $0 === s }
-          ? (s.routes[name] ?? []).filter { issues[$0] == nil } : []
-        map[name] = Destination(IP: ip, Port: s.port, NoSearch: policy.filteredSearch,
-          UniqueShort: policy.filteredSearch && !policy.ambiguous.contains(name),
-          Routes: routes.isEmpty ? nil : routes, Pids: routes.isEmpty ? nil : daemons)
-      }
-    }
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = .sortedKeys
-    tunnel.apply(map.isEmpty ? nil : try? encoder.encode(map))
+    let plan = RoutePlan(
+      networks: networks, native: primary, local: localSubnets(),
+      daemons: sessions.values.compactMap { $0.daemon?.processIdentifier })
+    if conflicts != plan.conflicts { conflicts = plan.conflicts }
+    if skippedSubnets != plan.skippedSubnets { skippedSubnets = plan.skippedSubnets }
+    tunnel.apply(plan.payload)
   }
   func setSubnetRoutes(_ profile: Profile, _ on: Bool) {
     guard let i = profiles.firstIndex(where: { $0.id == profile.id }) else { return }
     profiles[i].subnetRoutes = on
     guard let session = sessions[profile.id] else { return }
     preferences.async {
-      let p = process("tailscale", ["--socket=" + session.socket, "set", "--accept-routes=\(on)"])
-      do { try p.run() } catch { return }
-      p.waitUntilExit()
-      guard p.terminationStatus != 0 else { return }
+      guard !session.client.succeeds(["set", "--accept-routes=\(on)"]) else { return }
       DispatchQueue.main.async {
         guard self.sessions[profile.id] === session else { return }
         self.error = "Couldn’t update subnet routes for \(profile.title). Reconnect it to try again."
@@ -337,10 +281,9 @@ final class Deck: ObservableObject {
     let profile = Profile(
       name: nextAlias(profiles.map(\.name)), server: server, customName: normalizedName(customName))
     profiles.append(profile)
-    toggle(profile, true)
-    sessions[profile.id]?.openLogin = true
+    toggle(profile, true, opensBrowser: true)
   }
-  func toggle(_ profile: Profile, _ on: Bool) {
+  func toggle(_ profile: Profile, _ on: Bool, opensBrowser: Bool = false) {
     if !on {
       resumeProfiles.remove(profile.id)
       saveResumeProfiles()
@@ -356,7 +299,7 @@ final class Deck: ObservableObject {
     resumeProfiles.insert(profile.id)
     saveResumeProfiles()
     do {
-      let session = try Session(profile)
+      let session = try Session(profile, opensBrowser: opensBrowser)
       sessions[profile.id] = session
       let queue = cleanupQueues[profile.id] ?? DispatchQueue(label: "taildeck.cleanup." + profile.id.uuidString)
       cleanupQueues[profile.id] = queue
@@ -398,23 +341,12 @@ final class Deck: ObservableObject {
     conflicts = DNSConflicts()
     tunnel.apply(nil)
   }
-  func offerLogin(_ s: Session, _ profile: Profile) {
-    guard let url = s.url else { return }
-    s.message = "Sign in required"
-    if s.openLogin {
-      s.openLogin = false
-      if !profile.server.isEmpty || url.host == "login.tailscale.com" {
-        NSWorkspace.shared.open(url)
-      }
-    }
-  }
   func refresh(only id: UUID? = nil) {
     if id == nil { checkNative() }
     for profile in profiles where id == nil || id == profile.id {
-      guard let s = sessions[profile.id], !s.polling else { continue }
-      guard let daemon = s.daemon else { continue }
+      guard let s = sessions[profile.id], !s.polling, let daemon = s.daemon else { continue }
       guard daemon.isRunning else {
-        if s.health.lastSuccess == nil, s.attempts < 3, !portAvailable(s.port) {
+        if s.lifecycle.mayRelaunch, !portAvailable(s.port) {
           launch(profile, s, after: .success(()))
           continue
         }
@@ -423,139 +355,60 @@ final class Deck: ObservableObject {
         continue
       }
       s.polling = true
-      let p = process("tailscale", ["--socket=" + s.socket, "status", "--json", "--peers=true"])
-      let pipe = Pipe()
-      p.standardOutput = pipe
       DispatchQueue.global().async {
-        var status: Status?
-        do {
-          try p.run()
-          DispatchQueue.global().asyncAfter(deadline: .now() + 10) {
-            if p.isRunning { p.terminate() }
-          }
-          let data = pipe.fileHandleForReading.readDataToEndOfFile()
-          p.waitUntilExit()
-          if p.terminationStatus == 0 {
-            status = try JSONDecoder().decode(Status.self, from: data)
-          }
-        } catch {}
-        DispatchQueue.main.async { [status] in
+        let status = s.client.status()
+        DispatchQueue.main.async {
           s.polling = false
           guard self.sessions[profile.id] === s else { return }
           self.objectWillChange.send()
-          s.health.record(status != nil)
-          guard let status else {
-            return
-          }
-          s.connected = false
-          if status.BackendState == "Running" {
-            s.url = nil
-          } else if let auth = status.AuthURL, !auth.isEmpty {
-            s.url = URL(string: auth).flatMap {
-              $0.scheme == "https" ? $0 : nil
-            }
-          }
-          s.pendingSuffix = nil
-          s.message = connectionLabel(status.BackendState)
-          if s.login == nil {
-            var args = [
-              "--socket=" + s.socket, "up", "--json", "--accept-dns=false", "--shields-up",
-              "--hostname="
-                + ((SCDynamicStoreCopyLocalHostName(nil) as String?)
-                  ?? String(ProcessInfo.processInfo.hostName.prefix { $0 != "." })),
-            ]
-            if let accept = profile.subnetRoutes { args.append("--accept-routes=\(accept)") }
-            if !profile.server.isEmpty { args.append("--login-server=" + profile.server) }
-            let login = process("tailscale", args)
-            let output = Pipe()
-            login.standardOutput = output
-            s.login = login
-            do { try login.run() } catch {
-              s.login = nil
-              s.message = "Unable to start login"
-              return
-            }
-            DispatchQueue.global().async {
-              let h = output.fileHandleForReading
-              var buffer = Data()
-              while true {
-                let chunk = h.availableData
-                if chunk.isEmpty { break }
-                buffer.append(chunk)
-                if let state = try? JSONDecoder().decode(Status.self, from: buffer) {
-                  buffer.removeAll()
-                  guard let auth = state.AuthURL, let url = URL(string: auth), url.scheme == "https"
-                  else { continue }
-                  DispatchQueue.main.async {
-                    guard self.sessions[profile.id] === s, !s.connected else { return }
-                    self.objectWillChange.send()
-                    s.url = url
-                    self.offerLogin(s, profile)
-                  }
-                }
-              }
-            }
-          }
-          if status.BackendState == "Running" {
-            if self.saved[profile.id] == nil, let suffix = savedSuffix(profile.id) {
-              self.saved[profile.id] = suffix
-              if suffix == self.suffix {
-                self.toggle(profile, false)
-                return
-              }
-            }
-            if let title = status.CurrentTailnet?.Name, !title.isEmpty,
-              profile.displayName != title,
-              let index = self.profiles.firstIndex(where: { $0.id == profile.id })
-            {
-              self.profiles[index].displayName = title
-            }
-            s.openLogin = false
-            guard let domain = DNSTrust.suffix(status.CurrentTailnet?.MagicDNSSuffix) else {
-              s.message = "No valid MagicDNS suffix"
-              self.sync()
-              return
-            }
-            let approved = self.profiles.first(where: { $0.id == profile.id })?.trustedSuffix
-            guard
-              DNSTrust.permits(
-                domain, profile: approved, installed: DNSTrust.installed(),
-                legacy: self.legacyDomains)
-            else {
-              s.pendingSuffix = domain
-              s.message = "DNS approval required"
-              self.sync()
-              return
-            }
-            s.message = "Connected"
-            var peers: [String: String] = [:]
-            var onlinePeers: Set<String> = []
-            var routes: [String: [String]] = [:]
-            for peer in status.Peer?.values ?? [:].values {
-              if let name = magicName(peer.DNSName, suffix: domain),
-                name.split(separator: ".", maxSplits: 1).last == Substring(domain),
-                let ip = peer.TailscaleIPs?.first(where: { $0.contains(".") })
-              {
-                peers[name] = ip
-                if peer.Online == true { onlinePeers.insert(name) }
-                let offered = (peer.PrimaryRoutes ?? []).filter { Subnet($0) != nil }.sorted()
-                if !offered.isEmpty { routes[name] = offered }
-              }
-            }
-            s.peers = peers
-            s.onlinePeers = onlinePeers
-            s.routes = routes
-            s.connected = true
-          } else if s.url != nil {
-            self.offerLogin(s, profile)
-          } else if s.login?.isRunning == false && s.login?.terminationStatus != 0 {
-            s.openLogin = false
-            s.message = "Login failed • check server"
-          }
-          self.sync()
+          self.received(status, profile.id, s)
         }
       }
     }
+  }
+  private func received(_ status: TailscaleStatus?, _ id: UUID, _ s: Session) {
+    guard let i = profiles.firstIndex(where: { $0.id == id }) else { return }
+    if let status, status.connected {
+      if saved[id] == nil, let suffix = savedSuffix(id) {
+        saved[id] = suffix
+        if suffix == self.suffix {
+          toggle(profiles[i], false)
+          return
+        }
+      }
+      if let title = status.CurrentTailnet?.Name, !title.isEmpty, profiles[i].displayName != title {
+        profiles[i].displayName = title
+      }
+    }
+    let profile = profiles[i]
+    let loginFailed = s.login.map { !$0.isRunning && $0.terminationStatus != 0 } ?? false
+    let page = s.lifecycle.observe(status, loginFailed: loginFailed) { domain in
+      DNSTrust.permits(
+        domain, profile: profile.trustedSuffix, installed: DNSTrust.installed(),
+        legacy: legacyDomains)
+    }
+    if let page { NSWorkspace.shared.open(page) }
+    if status != nil, s.login == nil { logIn(profile, s) }
+    if status != nil { sync() }
+  }
+  private func logIn(_ profile: Profile, _ s: Session) {
+    var options = [
+      "--accept-dns=false", "--shields-up",
+      "--hostname="
+        + ((SCDynamicStoreCopyLocalHostName(nil) as String?)
+          ?? String(ProcessInfo.processInfo.hostName.prefix { $0 != "." })),
+    ]
+    if let accept = profile.subnetRoutes { options.append("--accept-routes=\(accept)") }
+    if !profile.server.isEmpty { options.append("--login-server=" + profile.server) }
+    do {
+      s.login = try s.client.logIn(options) { url in
+        DispatchQueue.main.async {
+          guard self.sessions[profile.id] === s else { return }
+          self.objectWillChange.send()
+          if let page = s.lifecycle.offered(url) { NSWorkspace.shared.open(page) }
+        }
+      }
+    } catch { s.lifecycle.loginCouldNotStart() }
   }
 }
 
@@ -600,7 +453,9 @@ struct CopyAddress: View {
 struct Endpoint {
   let network: String
   let address: String
-  let probe: Probe
+  let ip: String
+  let client: TailscaleClient
+  var managed: Bool { client.socket != nil }
 }
 struct DevicePage: View {
   let device: Endpoint
@@ -624,11 +479,11 @@ struct DevicePage: View {
         Spacer()
         CopyAddress(address: device.address)
       }
-      if device.address != device.probe.ip {
+      if device.address != device.ip {
         HStack {
-          Text(device.probe.ip).monospacedDigit()
+          Text(device.ip).monospacedDigit()
           Spacer()
-          CopyAddress(address: device.probe.ip)
+          CopyAddress(address: device.ip)
         }
       }
       Divider()
@@ -644,10 +499,10 @@ struct DevicePage: View {
           running = true
           result = ""
           DispatchQueue.global().async {
-            let reply = device.probe.run()
-            let literal = device.address == device.probe.ip
-            let address = blocked ? nil : literal ? device.probe.ip :
-              diagnosticIPv4(device.address, ip: device.probe.ip, managed: device.probe.socket != nil)
+            let reply = device.client.ping(device.ip)
+            let literal = device.address == device.ip
+            let address = blocked ? nil : literal ? device.ip :
+              diagnosticIPv4(device.address, ip: device.ip, managed: device.managed)
             let dns = blocked ? "Conflict" : literal ? "IP only" : address == nil ? "Failed or unexpected address" : "Resolved"
             var lines = ["Peer: " + reply, "System DNS: " + dns]
             if let service {
@@ -713,7 +568,7 @@ struct Panel: View {
           deviceRow(
             Endpoint(
               network: deck.primary?.CurrentTailnet?.Name ?? "Primary", address: address,
-              probe: Probe(ip: ip, socket: nil)),
+              ip: ip, client: .native),
             online: deck.primary?.peerOnline(address) == true
           ).padding(.leading, 30)
         }
@@ -745,17 +600,17 @@ struct Panel: View {
     }
   }
   func active(_ endpoint: Endpoint) -> Bool {
-    if let socket = endpoint.probe.socket {
+    if let socket = endpoint.client.socket {
       return deck.sessions.values.contains {
-        $0.socket == socket && $0.connected
-          && $0.peers.values.contains(endpoint.probe.ip)
+        $0.socket == socket && $0.lifecycle.connected
+          && $0.lifecycle.peers.values.contains(endpoint.ip)
       }
     }
-    return deck.online && deck.primary?.peerIP(endpoint.address) == endpoint.probe.ip
+    return deck.online && deck.primary?.peerIP(endpoint.address) == endpoint.ip
   }
   var body: some View {
     if let selected {
-      DevicePage(device: selected, active: active(selected), blocked: selected.probe.socket != nil && deck.conflicts.blocked.contains(selected.address)) { self.selected = nil }
+      DevicePage(device: selected, active: active(selected), blocked: selected.managed && deck.conflicts.blocked.contains(selected.address)) { self.selected = nil }
     } else {
       list
     }
@@ -823,7 +678,7 @@ struct Panel: View {
           }
         }
       } else if let review, let p = deck.extras.first(where: { $0.id == review }),
-        let domain = deck.sessions[review]?.pendingSuffix
+        let domain = deck.sessions[review]?.lifecycle.pendingSuffix
       {
         Text("Trust DNS for \(p.title)?").font(.headline)
         Text(verbatim: p.server.isEmpty ? "Tailscale" : p.server).font(.callout).foregroundStyle(
@@ -883,7 +738,7 @@ struct Panel: View {
       }
       if !adding && remove == nil && revoke == nil
         && !deck.extras.contains(where: {
-          $0.id == review && deck.sessions[$0.id]?.pendingSuffix != nil
+          $0.id == review && deck.sessions[$0.id]?.lifecycle.pendingSuffix != nil
         })
       {
         if deck.hasRows { Divider() }
@@ -923,7 +778,7 @@ struct Panel: View {
     }.font(.system(size: 15)).padding(20).frame(width: 420)
   }
   @ViewBuilder func subnets(_ p: Profile, _ s: Session) -> some View {
-    let routes = Set(s.routes.values.joined()).sorted()
+    let routes = s.lifecycle.subnets
     Toggle(
       isOn: Binding(get: { p.subnetRoutes == true }, set: { deck.setSubnetRoutes(p, $0) })
     ) {
@@ -934,7 +789,7 @@ struct Panel: View {
       Text("No private subnets advertised").font(.callout).foregroundStyle(.secondary)
     }
     ForEach(routes, id: \.self) { route in
-      let issue = p.subnetRoutes == true ? deck.blockedSubnets[route] : nil
+      let issue = p.subnetRoutes == true ? deck.skippedSubnets[route] : nil
       HStack {
         Text(route).monospacedDigit().textSelection(.enabled)
         Spacer()
@@ -944,6 +799,7 @@ struct Panel: View {
   }
   @ViewBuilder func row(_ p: Profile) -> some View {
     let s = deck.sessions[p.id]
+    let life = s?.lifecycle
     HStack {
       Button {
         expanded = expanded == p.id ? nil : p.id
@@ -951,26 +807,26 @@ struct Panel: View {
         HStack {
           Image(systemName: expanded == p.id ? "chevron.down" : "chevron.right").font(.caption)
             .frame(width: 12)
-          Circle().fill(s == nil ? Color.secondary : s?.message == "Connected" && s?.health.stale == false ? .green : .orange)
+          Circle().fill(life == nil ? Color.secondary : life?.healthy == true ? .green : .orange)
             .frame(width: 9, height: 9)
           VStack(alignment: .leading) {
             Text(p.title).font(.body.weight(.medium)).lineLimit(1)
             Text(
               deck.matchesPrimary(p)
                 ? "Same as Primary"
-                : s?.health.stale == true ? "Status out of date"
-                : s?.message == "Connected" && !deck.ready ? "Starting routing" : s?.message ?? "Off"
+                : life?.health.stale == true ? "Status out of date"
+                : life?.connected == true && !deck.ready ? "Starting routing" : life?.state.label ?? "Off"
             )
             .font(.callout).foregroundStyle(.secondary)
           }
           Spacer()
         }.contentShape(Rectangle())
       }.buttonStyle(.plain)
-      if s?.pendingSuffix != nil {
+      if life?.pendingSuffix != nil {
         Button("Review DNS") { review = p.id }
-      } else if let url = s?.url {
+      } else if let url = life?.signInURL {
         Button("Sign in") { NSWorkspace.shared.open(url) }
-      } else if s?.openLogin == true {
+      } else if life?.opensBrowser == true {
         ProgressView().controlSize(.small)
         Button("Sign in") {}.disabled(true)
       }
@@ -995,16 +851,16 @@ struct Panel: View {
           }
         }
         if let s {
-          if let last = s.health.lastSuccess {
+          if let last = s.lifecycle.health.lastSuccess {
             Text("Last checked \(last.formatted(date: .abbreviated, time: .standard))")
               .font(.caption).foregroundStyle(.secondary)
           }
-          if s.connected { subnets(p, s) }
-          ForEach(s.peers.keys.sorted(), id: \.self) { name in
-            if let ip = s.peers[name] {
+          if s.lifecycle.connected { subnets(p, s) }
+          ForEach(s.lifecycle.peers.keys.sorted(), id: \.self) { name in
+            if let ip = s.lifecycle.peers[name] {
               deviceRow(
-                Endpoint(network: p.title, address: name, probe: Probe(ip: ip, socket: s.socket)),
-                online: s.connected && !s.health.stale && s.onlinePeers.contains(name))
+                Endpoint(network: p.title, address: name, ip: ip, client: s.client),
+                online: s.lifecycle.healthy && s.lifecycle.onlinePeers.contains(name))
             }
           }
         }

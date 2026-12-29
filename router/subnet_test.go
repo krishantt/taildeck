@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net"
 	"net/netip"
 	"os"
@@ -64,5 +65,20 @@ func TestFromDaemon(t *testing.T) {
 	r.daemons = []int{other.Process.Pid}
 	if r.fromDaemon(true, tcpPort, remote) || r.fromDaemon(false, udpPort, 41641) {
 		t.Fatal("blamed an unrelated process")
+	}
+}
+
+func TestPlanTables(t *testing.T) {
+	var p routePlan
+	if err := json.Unmarshal([]byte(`{"names":{"nas.home.ts.net":{"IP":"100.64.0.7","Port":21111,"UniqueShort":true}},"noSearch":true,"subnets":{"10.1.11.0/24":22222},"daemons":[42]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	names, aliases, subnets, err := p.tables()
+	if err != nil || names["nas.home.ts.net"] != (target{"100.64.0.7", 21111}) || aliases["nas.taildeck.invalid"] != "nas.home.ts.net" ||
+		len(subnets) != 1 || subnets[0] != (subnet{netip.MustParsePrefix("10.1.11.0/24"), 22222}) || !p.NoSearch || p.Daemons[0] != 42 {
+		t.Fatal(names, aliases, subnets, p, err)
+	}
+	if _, _, _, err := (routePlan{Subnets: map[string]int{"bad": 1}}).tables(); err == nil {
+		t.Fatal("accepted a malformed subnet")
 	}
 }

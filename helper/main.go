@@ -3,60 +3,24 @@ package main
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/tun"
 	"local/taildeck/helperdns"
+	"local/taildeck/route"
 	"log"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const socket = "/var/run/np.com.krishant.taildeck.helper.sock"
-
-var (
-	_, tailscaleNet, _ = net.ParseCIDR("100.64.0.0/10")
-)
-
-const magicDNSIP = "100.100.100.100"
-
-type routeRequest struct {
-	NoSearch bool     `json:"noSearch"`
-	Filtered bool     `json:"filtered"`
-	Names    []string `json:"names"`
-	IPs      []string `json:"ips,omitempty"`
-}
-
-func validatePeerIP(s string) error {
-	ip := net.ParseIP(s)
-	ip4 := ip.To4()
-	if ip4 == nil || ip4.String() != s || !tailscaleNet.Contains(ip4) || s == magicDNSIP || s == "100.64.0.0" || s == "100.127.255.255" {
-		return fmt.Errorf("invalid Tailscale peer IP: %q", s)
-	}
-	return nil
-}
-
-// Subnet routes must be canonical private IPv4 ranges, never a default or public route.
-func validateSubnet(s string) error {
-	p, err := netip.ParsePrefix(s)
-	if err == nil && p.Addr().Is4() && p == p.Masked() && p.String() == s {
-		for _, private := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
-			if outer := netip.MustParsePrefix(private); p.Bits() >= outer.Bits() && outer.Contains(p.Addr()) {
-				return nil
-			}
-		}
-	}
-	return fmt.Errorf("invalid subnet route: %q", s)
-}
 
 // Drops subnet routes that overlap a network this Mac is attached to.
 func withoutLocal(routes []string, local []net.Addr) []string {
@@ -67,40 +31,6 @@ func withoutLocal(routes []string, local []net.Addr) []string {
 			return err == nil && p.Overlaps(l.Masked())
 		})
 	})
-}
-
-type searchPolicy struct{ disabled, filtered bool }
-
-func parseRequest(data []byte) ([]string, []string, searchPolicy, error) {
-	trimmed := strings.TrimSpace(string(data))
-	if strings.HasPrefix(trimmed, "[") {
-		var names []string
-		if json.Unmarshal(data, &names) != nil || len(names) == 0 || len(names) > 4096 {
-			return nil, nil, searchPolicy{}, errors.New("invalid DNS request")
-		}
-		return names, nil, searchPolicy{}, nil
-	}
-	var req routeRequest
-	if json.Unmarshal(data, &req) != nil || len(req.Names) == 0 || len(req.Names) > 4096 || len(req.IPs) > 4096 {
-		return nil, nil, searchPolicy{}, errors.New("invalid route request")
-	}
-	seen := map[string]bool{}
-	ips := make([]string, 0, len(req.IPs))
-	for _, s := range req.IPs {
-		validate := validatePeerIP
-		if strings.Contains(s, "/") {
-			validate = validateSubnet
-		}
-		if err := validate(s); err != nil {
-			return nil, nil, searchPolicy{}, err
-		}
-		if !seen[s] {
-			seen[s] = true
-			ips = append(ips, s)
-		}
-	}
-	sort.Strings(ips)
-	return req.Names, ips, searchPolicy{req.NoSearch, req.Filtered}, nil
 }
 
 func routeKind(route string) string {
@@ -165,7 +95,7 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 		return e
 	}
 	defer store.Close()
-	var lastNoSearch searchPolicy
+	var lastNoSearch, lastFiltered bool
 	defer func() {
 		if ifname != "" {
 			syncRoutes(ifname, installed, nil)
@@ -176,7 +106,7 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 		if !scan.Scan() {
 			return scan.Err()
 		}
-		names, ips, noSearch, err := parseRequest(scan.Bytes())
+		req, err := route.Decode(scan.Bytes())
 		if err != nil {
 			return err
 		}
@@ -185,7 +115,7 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 			return err
 		}
 		approved = append(approved, extra...)
-		for _, n := range names {
+		for _, n := range req.Names {
 			if !allowed(n, approved) {
 				return errors.New("DNS suffix is not approved for this installation")
 			}
@@ -212,18 +142,17 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 				return fmt.Errorf("route unavailable: %w", e)
 			}
 		}
-		if noSearch != lastNoSearch || !slices.Equal(names, last) {
-			if e = store.Set(names, noSearch.disabled, noSearch.filtered); e != nil {
+		if req.NoSearch != lastNoSearch || req.Filtered != lastFiltered || !slices.Equal(req.Names, last) {
+			if e = store.Set(req.Names, req.NoSearch, req.Filtered); e != nil {
 				return e
 			}
-			last = names
-			lastNoSearch = noSearch
+			last, lastNoSearch, lastFiltered = req.Names, req.NoSearch, req.Filtered
 		}
 		local, err := net.InterfaceAddrs()
 		if err != nil {
 			return err
 		}
-		syncRoutes(ifname, installed, withoutLocal(ips, local))
+		syncRoutes(ifname, installed, withoutLocal(req.Routes, local))
 		if fresh {
 			_, _, e = c.WriteMsgUnix([]byte{1}, unix.UnixRights(int(device.File().Fd())), nil)
 		} else {

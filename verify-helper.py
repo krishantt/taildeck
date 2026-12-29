@@ -25,7 +25,7 @@ def test():
         port=listener.getsockname()[1]
         process=subprocess.Popen([str(router)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
         try:
-            process.stdin.write(json.dumps({name:{"IP":"100.64.0.7","Port":port}})+"\n")
+            process.stdin.write(json.dumps({"names":{name:{"IP":"100.64.0.7","Port":port}}})+"\n")
             process.stdin.flush()
             assert select.select([process.stdout],[],[],10)[0] and process.stdout.readline().strip()=="ready"
             for _ in range(30):
