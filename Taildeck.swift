@@ -24,6 +24,10 @@ final class Session {
   let socket: String
   var client: TailscaleClient { .managed(socket) }
   var login: Process?
+  var loginState: ProfileLifecycle.Login {
+    guard let login else { return .none }
+    return login.isRunning ? .running : login.terminationStatus == 0 ? .finished : .failed
+  }
   var polling = false
   init(_ profile: Profile, opensBrowser: Bool) throws {
     lifecycle = ProfileLifecycle(
@@ -213,6 +217,9 @@ final class Deck: ObservableObject {
       self?.ready = active
       self?.routingError = message
     }
+    tunnel.refused = { [weak self] routes in
+      if self?.refusedRoutes != routes { self?.refusedRoutes = routes }
+    }
     signal(SIGPIPE, SIG_IGN)
     for p in profiles { saved[p.id] = savedSuffix(p.id) }
     checkNative()
@@ -224,7 +231,10 @@ final class Deck: ObservableObject {
     ) { [weak self] _ in self?.stopAll(preserveResume: true) }
   }
   @Published var conflicts = DNSConflicts()
-  @Published var skippedSubnets: [String: String] = [:]
+  @Published private var skippedRoutes: [String: String] = [:]
+  @Published private var refusedRoutes: [String: String] = [:]
+  // Why a subnet or device address is not routed. The plan's reason wins over the Mac's.
+  func issue(_ route: String) -> String? { skippedRoutes[route] ?? refusedRoutes[route] }
   private let preferences = DispatchQueue(label: "np.com.krishant.taildeck.preferences")
   func sync() {
     let networks = extras.compactMap { profile -> RoutePlan.Network? in
@@ -235,9 +245,11 @@ final class Deck: ObservableObject {
     }
     let plan = RoutePlan(
       networks: networks, native: primary, local: localSubnets(),
-      daemons: sessions.values.compactMap { $0.daemon?.processIdentifier })
+      daemons: sessions.values.reduce(into: [:]) { pids, s in
+        if let daemon = s.daemon { pids[s.port] = daemon.processIdentifier }
+      })
     if conflicts != plan.conflicts { conflicts = plan.conflicts }
-    if skippedSubnets != plan.skippedSubnets { skippedSubnets = plan.skippedSubnets }
+    if skippedRoutes != plan.skipped { skippedRoutes = plan.skipped }
     tunnel.apply(plan.payload)
   }
   func setSubnetRoutes(_ profile: Profile, _ on: Bool) {
@@ -347,12 +359,7 @@ final class Deck: ObservableObject {
     for profile in profiles where id == nil || id == profile.id {
       guard let s = sessions[profile.id], !s.polling, let daemon = s.daemon else { continue }
       guard daemon.isRunning else {
-        if s.lifecycle.mayRelaunch, !portAvailable(s.port) {
-          launch(profile, s, after: .success(()))
-          continue
-        }
-        toggle(profile, false)
-        error = "Couldn’t start " + profile.name + ". Try connecting again."
+        perform(s.lifecycle.daemonStopped(portTaken: !portAvailable(s.port)), profile, s)
         continue
       }
       s.polling = true
@@ -382,15 +389,23 @@ final class Deck: ObservableObject {
       }
     }
     let profile = profiles[i]
-    let loginFailed = s.login.map { !$0.isRunning && $0.terminationStatus != 0 } ?? false
-    let page = s.lifecycle.observe(status, loginFailed: loginFailed) { domain in
+    let actions = s.lifecycle.observe(status, login: s.loginState) { domain in
       DNSTrust.permits(
         domain, profile: profile.trustedSuffix, installed: DNSTrust.installed(),
         legacy: legacyDomains)
     }
-    if let page { NSWorkspace.shared.open(page) }
-    if status != nil, s.login == nil { logIn(profile, s) }
+    for action in actions { perform(action, profile, s) }
     if status != nil { sync() }
+  }
+  private func perform(_ action: ProfileLifecycle.Action, _ profile: Profile, _ s: Session) {
+    switch action {
+    case .logIn: logIn(profile, s)
+    case .openPage(let page): NSWorkspace.shared.open(page)
+    case .relaunch: launch(profile, s, after: .success(()))
+    case .giveUp:
+      toggle(profile, false)
+      error = "Couldn’t start " + profile.name + ". Try connecting again."
+    }
   }
   private func logIn(_ profile: Profile, _ s: Session) {
     var options = [
@@ -406,7 +421,7 @@ final class Deck: ObservableObject {
         DispatchQueue.main.async {
           guard self.sessions[profile.id] === s else { return }
           self.objectWillChange.send()
-          if let page = s.lifecycle.offered(url) { NSWorkspace.shared.open(page) }
+          if let action = s.lifecycle.offered(url) { self.perform(action, profile, s) }
         }
       }
     } catch { s.lifecycle.loginCouldNotStart() }
@@ -462,6 +477,7 @@ struct DevicePage: View {
   let device: Endpoint
   let active: Bool
   let blocked: Bool
+  let addressIssue: String?
   @ViewState var port = ""
   let back: () -> Void
   @ViewState var running = false
@@ -487,6 +503,10 @@ struct DevicePage: View {
           CopyAddress(address: device.ip)
         }
       }
+      if let addressIssue {
+        Text(addressIssue + ". Use the full name instead of the IP address.")
+          .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+      }
       Divider()
       if blocked {
         Text("Duplicate full name. TailDeck has disabled this route.").foregroundStyle(.orange)
@@ -500,16 +520,9 @@ struct DevicePage: View {
           running = true
           result = ""
           DispatchQueue.global().async {
-            let reply = device.client.ping(device.ip)
-            let literal = device.address == device.ip
-            let address = blocked ? nil : literal ? device.ip :
-              diagnosticIPv4(device.address, ip: device.ip, managed: device.managed)
-            let dns = blocked ? "Conflict" : literal ? "IP only" : address == nil ? "Failed or unexpected address" : "Resolved"
-            var lines = ["Peer: " + reply, "System DNS: " + dns]
-            if let service {
-              let state = address.map { serviceCheck(address: $0, port: service) ? "Open" : "Unreachable" }
-              lines.append("TCP \(service): " + (state ?? "Skipped"))
-            }
+            let lines = DeviceCheck(
+              address: device.address, ip: device.ip, client: device.client, blocked: blocked
+            ).run(port: service)
             DispatchQueue.main.async { [lines] in
               running = false
               result = lines.joined(separator: "\n")
@@ -611,7 +624,7 @@ struct Panel: View {
   }
   var body: some View {
     if let selected {
-      DevicePage(device: selected, active: active(selected), blocked: selected.managed && deck.conflicts.blocked.contains(selected.address)) { self.selected = nil }
+      DevicePage(device: selected, active: active(selected), blocked: selected.managed && deck.conflicts.blocked.contains(selected.address), addressIssue: selected.managed && active(selected) ? deck.issue(selected.ip) : nil) { self.selected = nil }
     } else {
       list
     }
@@ -790,7 +803,7 @@ struct Panel: View {
       Text("No private subnets advertised").font(.callout).foregroundStyle(.secondary)
     }
     ForEach(routes, id: \.self) { route in
-      let issue = p.subnetRoutes == true ? deck.skippedSubnets[route] : nil
+      let issue = p.subnetRoutes == true ? deck.issue(route) : nil
       HStack {
         Text(route).monospacedDigit().textSelection(.enabled)
         Spacer()

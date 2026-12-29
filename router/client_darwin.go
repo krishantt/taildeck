@@ -6,47 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
-	"local/taildeck/helperdns"
-	"local/taildeck/route"
 	"net"
-	"net/netip"
 	"os"
-	"sort"
-	"strings"
 	"time"
 )
-
-// routePlan is the app's RoutePlan payload, one JSON object per line.
-type routePlan struct {
-	Names map[string]struct {
-		target
-		UniqueShort bool
-	}
-	NoSearch bool
-	Subnets  map[string]int
-	Daemons  []int
-	Reserved []string
-}
-
-func (p routePlan) tables() (map[string]target, map[string]string, []subnet, error) {
-	names, aliases := make(map[string]target, len(p.Names)), map[string]string{}
-	for name, entry := range p.Names {
-		names[name] = entry.target
-		short, suffix, ok := strings.Cut(name, ".")
-		if ok && entry.UniqueShort && helperdns.IsPrivateSearchSuffix(suffix) {
-			aliases[short+"."+helperdns.FilteredSuffix] = name
-		}
-	}
-	var subnets []subnet
-	for text, port := range p.Subnets {
-		prefix, err := netip.ParsePrefix(text)
-		if err != nil {
-			return nil, nil, nil, errors.New("Invalid subnet route")
-		}
-		subnets = append(subnets, subnet{prefix, port})
-	}
-	return names, aliases, subnets, nil
-}
 
 func runClient() error {
 	c, e := net.DialUnix("unix", nil, &net.UnixAddr{Name: "/var/run/np.com.krishant.taildeck.helper.sock", Net: "unix"})
@@ -76,24 +39,11 @@ func runClient() error {
 		if json.Unmarshal(scan.Bytes(), &plan) != nil {
 			return errors.New("Invalid route data")
 		}
-		m, aliases, subnets, err := plan.tables()
-		if err != nil {
-			return err
+		req, e := rt.apply(plan)
+		if e != nil {
+			return e
 		}
-		names := make([]string, 0, len(m))
-		for k := range m {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		rt.setSubnets(subnets, plan.Daemons)
-		rt.setReserved(plan.Reserved)
-		rt.updateWithAliases(m, aliases)
 		c.SetDeadline(time.Now().Add(8 * time.Second))
-		routes := rt.directIPs()
-		for prefix := range plan.Subnets {
-			routes = append(routes, prefix)
-		}
-		req := route.Request{NoSearch: plan.NoSearch, Filtered: len(aliases) > 0, Names: names, Routes: routes}
 		if e = json.NewEncoder(c).Encode(req); e != nil {
 			return e
 		}
@@ -102,9 +52,15 @@ func runClient() error {
 		if e != nil {
 			return e
 		}
+		refused := map[string]string{}
 		if b[0] != 1 {
-			msg, _ := bufio.NewReader(c).ReadString('\n')
-			return fmt.Errorf("Routing helper: %s", msg)
+			line, _ := bufio.NewReader(c).ReadString('\n')
+			if b[0] != 2 {
+				return fmt.Errorf("Routing helper: %s", line)
+			}
+			if json.Unmarshal([]byte(line), &refused) != nil {
+				return errors.New("Invalid helper reply")
+			}
 		}
 		if first {
 			msgs, e := unix.ParseSocketControlMessage(oob[:n])
@@ -140,7 +96,10 @@ func runClient() error {
 				}
 			}()
 			first = false
-			fmt.Println("ready")
+		}
+		// One line per applied plan tells the app routing works and what the Mac refused.
+		if e = json.NewEncoder(os.Stdout).Encode(refused); e != nil {
+			return e
 		}
 	}
 	return scan.Err()

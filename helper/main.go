@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
@@ -11,7 +12,6 @@ import (
 	"local/taildeck/route"
 	"log"
 	"net"
-	"net/netip"
 	"os"
 	"os/exec"
 	"slices"
@@ -21,53 +21,6 @@ import (
 )
 
 const socket = "/var/run/np.com.krishant.taildeck.helper.sock"
-
-// Drops subnet routes that overlap a network this Mac is attached to.
-func withoutLocal(routes []string, local []net.Addr) []string {
-	return slices.DeleteFunc(slices.Clone(routes), func(s string) bool {
-		p, err := netip.ParsePrefix(s)
-		return err == nil && slices.ContainsFunc(local, func(a net.Addr) bool {
-			l, err := netip.ParsePrefix(a.String())
-			return err == nil && p.Overlaps(l.Masked())
-		})
-	})
-}
-
-func routeKind(route string) string {
-	if strings.Contains(route, "/") {
-		return "-net"
-	}
-	return "-host"
-}
-
-// Replaced in tests.
-var runRoute = func(args ...string) ([]byte, error) {
-	return exec.Command("/sbin/route", args...).CombinedOutput()
-}
-
-func syncRoutes(ifname string, installed map[string]bool, desired []string) {
-	want := make(map[string]bool, len(desired))
-	for _, ip := range desired {
-		want[ip] = true
-	}
-	for ip := range installed {
-		if !want[ip] {
-			runRoute("-n", "delete", routeKind(ip), ip, "-interface", ifname)
-			delete(installed, ip)
-		}
-	}
-	for _, ip := range desired {
-		if installed[ip] {
-			continue
-		}
-		// route exits 0 even when another VPN already owns the route.
-		if out, err := runRoute("-n", "add", routeKind(ip), ip, "-interface", ifname); err != nil || strings.Contains(string(out), "File exists") {
-			log.Printf("skipping route %s on %s: %v (%s)", ip, ifname, err, strings.TrimSpace(string(out)))
-			continue
-		}
-		installed[ip] = true
-	}
-}
 
 func allowed(name string, extra []string) bool {
 	labels := strings.Split(name, ".")
@@ -95,18 +48,14 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 	var device tun.Device
 	var ifname string
 	var last []string
-	installed := map[string]bool{}
+	routes := routeTable{installed: map[string]bool{}}
 	store, e := helperdns.New()
 	if e != nil {
 		return e
 	}
 	defer store.Close()
 	var lastNoSearch, lastFiltered bool
-	defer func() {
-		if ifname != "" {
-			syncRoutes(ifname, installed, nil)
-		}
-	}()
+	defer func() { routes.sync(nil, nil) }()
 	for {
 		c.SetDeadline(time.Now().Add(90 * time.Second))
 		if !scan.Scan() {
@@ -144,7 +93,8 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 			if e = exec.Command("/sbin/ifconfig", ifname, "198.19.255.254", "198.19.255.253", "up").Run(); e != nil {
 				return fmt.Errorf("configure interface: %w", e)
 			}
-			if e = exec.Command("/sbin/route", "-n", "add", "-net", "198.19.0.0/16", "-interface", ifname).Run(); e != nil {
+			routes.system = macRoutes{ifname}
+			if e = routes.add("198.19.0.0/16"); e != nil {
 				return fmt.Errorf("route unavailable: %w", e)
 			}
 		}
@@ -158,11 +108,19 @@ func service(c *net.UnixConn, uid uint32, extra []string) error {
 		if err != nil {
 			return err
 		}
-		syncRoutes(ifname, installed, withoutLocal(req.Routes, local))
+		refused := routes.sync(req.Routes, local)
+		// 1 means done. 2 means done, followed by a line naming the refused routes.
+		status := []byte{1}
+		if len(refused) > 0 {
+			status[0] = 2
+		}
 		if fresh {
-			_, _, e = c.WriteMsgUnix([]byte{1}, unix.UnixRights(int(device.File().Fd())), nil)
+			_, _, e = c.WriteMsgUnix(status, unix.UnixRights(int(device.File().Fd())), nil)
 		} else {
-			_, e = c.Write([]byte{1})
+			_, e = c.Write(status)
+		}
+		if e == nil && len(refused) > 0 {
+			e = json.NewEncoder(c).Encode(refused)
 		}
 		if e != nil {
 			return e

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Mirrors install-helper.sh; keeps the extra approved suffixes from the existing daemon plist.
+# Keeps the extra approved suffixes from the existing daemon plist.
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 [[ ${3:-/} == / ]] || exit 1

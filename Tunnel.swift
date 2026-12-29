@@ -2,6 +2,8 @@ import Foundation
 
 final class Tunnel {
   var report: (Bool, String) -> Void = { _, _ in }
+  // Routes the Mac would not take, with reasons, after each applied plan.
+  var refused: ([String: String]) -> Void = { _ in }
   private var client: Process?
   private var pipe: Pipe?
   private var desired: Data?
@@ -21,6 +23,7 @@ final class Tunnel {
       pipe = nil
       sent = nil
       failed = false
+      refused([:])
       writer.async { try? old?.fileHandleForWriting.close() }
       report(false, "")
       return
@@ -56,9 +59,22 @@ final class Tunnel {
       client = p
       pipe = input
       DispatchQueue.global().async {
-        let ready = output.fileHandleForReading.availableData
-        DispatchQueue.main.async {
-          if self.client === p && !ready.isEmpty { self.report(true, "") }
+        var buffer = Data()
+        while true {
+          let chunk = output.fileHandleForReading.availableData
+          if chunk.isEmpty { break }
+          buffer.append(chunk)
+          while let end = buffer.firstIndex(of: 10) {
+            let reply = try? JSONDecoder().decode(
+              [String: String].self, from: buffer[buffer.startIndex..<end])
+            buffer.removeSubrange(buffer.startIndex...end)
+            guard let reply else { continue }
+            DispatchQueue.main.async {
+              guard self.client === p else { return }
+              self.report(true, "")
+              self.refused(reply)
+            }
+          }
         }
       }
     }

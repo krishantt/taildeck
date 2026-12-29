@@ -19,20 +19,19 @@ struct RoutePlan {
     }
     var names: [String: Name] = [:]
     var noSearch = false
+    var direct: [String: Int] = [:]
     var subnets: [String: Int] = [:]
-    var daemons: [Int32] = []
-    // Addresses the Primary also uses. The router leaves them to the official app.
-    var reserved: [String] = []
+    var daemons: [Int: Int32] = [:]
   }
   let conflicts: DNSConflicts
-  // Reasons, keyed by range.
-  let skippedSubnets: [String: String]
+  // Reasons, keyed by range or device address. Skipped devices still work by full name.
+  let skipped: [String: String]
   // nil when there is nothing to route.
   let payload: Data?
 
   init(
     networks: [Network], native: TailscaleStatus?, local: @autoclosure () -> [Subnet],
-    daemons: [Int32]
+    daemons: [Int: Int32]
   ) {
     conflicts = DNSConflicts(
       managed: networks.flatMap(\.peers.keys), native: native?.addresses ?? [])
@@ -40,7 +39,14 @@ struct RoutePlan {
     if let native, native.connected, !offers.isEmpty {
       offers += native.subnets.map { (network: "primary", route: $0) }
     }
-    skippedSubnets = offers.isEmpty ? [:] : subnetIssues(offers, local: local())
+    var skipped = offers.isEmpty ? [:] : subnetIssues(offers, local: local())
+    let taken = native.map { $0.connected ? $0.deviceIPs : [] } ?? []
+    for (index, network) in networks.enumerated() {
+      let others = networks.enumerated().filter { $0.offset != index }
+        .reduce(into: taken) { $0.formUnion($1.element.peers.values) }
+      for ip in others.intersection(network.peers.values) { skipped[ip] = sharedAddress }
+    }
+    self.skipped = skipped
 
     var plan = Payload(noSearch: conflicts.filteredSearch)
     for network in networks {
@@ -48,20 +54,28 @@ struct RoutePlan {
         plan.names[name] = .init(
           IP: ip, Port: network.port,
           UniqueShort: conflicts.filteredSearch && !conflicts.ambiguous.contains(name))
+        if skipped[ip] == nil, isPeerAddress(ip) { plan.direct[ip] = network.port }
       }
-      for subnet in network.subnets where skippedSubnets[subnet] == nil {
+      for subnet in network.subnets where skipped[subnet] == nil {
         plan.subnets[subnet] = network.port
       }
     }
-    if let native, native.connected {
-      let taken = Set((native.Peer ?? [:]).values.flatMap { $0.TailscaleIPs ?? [] })
-      plan.reserved = taken.intersection(networks.flatMap(\.peers.values)).sorted()
-    }
-    if !plan.subnets.isEmpty { plan.daemons = daemons.sorted() }
+    plan.daemons = daemons
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
     payload = plan.names.isEmpty && plan.subnets.isEmpty ? nil : try? encoder.encode(plan)
   }
+}
+
+private let sharedAddress = "Also used on another network"
+
+// A Tailscale device address. The helper refuses a whole request over any other.
+func isPeerAddress(_ text: String) -> Bool {
+  var address = in_addr()
+  guard inet_pton(AF_INET, text, &address) == 1, String(cString: inet_ntoa(address)) == text
+  else { return false }
+  return UInt32(bigEndian: address.s_addr) & Subnet.mask(10) == 0x6440_0000
+    && !["100.100.100.100", "100.64.0.0", "100.127.255.255"].contains(text)
 }
 
 struct DNSConflicts: Equatable {

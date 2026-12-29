@@ -65,13 +65,13 @@ TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overl
 
 A subnet router lets a tailnet reach private addresses that are not Tailscale devices, such as a database at `10.1.11.227`. Expand a network and turn on **Use subnet routes** to reach those addresses from any app on your Mac. The setting is off by default and applies to that network only. The network’s administrators choose which ranges are advertised, and its access policy still decides which addresses and ports you can use.
 
-TailDeck lists the private IPv4 ranges the network advertises. It skips a range that overlaps your local network, or one that another active network also offers, and shows why. Names that public DNS resolves to an address in the range work too. TailDeck does not configure the network’s private DNS servers.
+TailDeck lists the private IPv4 ranges the network advertises. It skips a range that overlaps your local network, one that another active network also offers, or one another VPN already routes, and shows why. Names that public DNS resolves to an address in the range work too. TailDeck does not configure the network’s private DNS servers.
 
 If you previously ran `tailscale set --accept-routes` against a profile, TailDeck leaves that preference alone until you use the switch.
 
 ### UDP for managed profiles
 
-Use a device’s full MagicDNS name for outbound UDP, especially when networks share an IP. Direct IPv4 works for unambiguous peers. UDP targets must be peer addresses in `100.64.0.0/10` or addresses in an active subnet route. Each flow uses the selected profile’s SOCKS5 relay and closes when its route changes or after 90 seconds idle. The router allows 256 simultaneous UDP associations and drops payloads larger than 8,182 bytes. The optional service test in device details still checks TCP only.
+Use a device’s full MagicDNS name for outbound UDP, especially when networks share an IP. Direct IPv4 works for unambiguous peers. UDP targets must be peer addresses in `100.64.0.0/10` or addresses in an active subnet route. Each flow uses the selected profile’s SOCKS5 relay and closes when its route changes or after 90 seconds idle. The router allows 256 simultaneous UDP associations and drops payloads larger than 8,182 bytes. The optional port test in device details checks TCP only.
 
 ### Custom DNS domains
 

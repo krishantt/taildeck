@@ -16,6 +16,11 @@ struct TailscaleStatus: Decodable {
   let AuthURL: String?
   let CurrentTailnet: Network?
   let Peer: [String: Device]?
+  let own: Device?
+  private enum CodingKeys: String, CodingKey {
+    case BackendState, AuthURL, CurrentTailnet, Peer
+    case own = "Self"
+  }
 
   var hasAccount: Bool {
     CurrentTailnet != nil && ["Running", "Stopped", "Starting"].contains(BackendState)
@@ -32,6 +37,10 @@ struct TailscaleStatus: Decodable {
   }
   var subnets: [String] {
     Set((Peer ?? [:]).values.flatMap { $0.PrimaryRoutes ?? [] }).filter { Subnet($0) != nil }.sorted()
+  }
+  // Every address in use here, this Mac's included.
+  var deviceIPs: Set<String> {
+    Set(((Peer ?? [:]).values + [own].compactMap { $0 }).flatMap { $0.TailscaleIPs ?? [] })
   }
   func command(_ on: Bool) -> [String]? {
     if on && BackendState == "Stopped" { return ["up"] }
@@ -55,6 +64,7 @@ func process(_ executable: URL, _ args: [String]) -> Process {
   let p = Process()
   p.executableURL = executable
   p.arguments = args
+  p.standardInput = FileHandle.nullDevice
   p.standardOutput = FileHandle.nullDevice
   p.standardError = FileHandle.nullDevice
   return p

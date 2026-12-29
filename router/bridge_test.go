@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
-	"net/netip"
 	"os"
 	"strconv"
 	"testing"
@@ -103,7 +102,7 @@ func TestBridge(t *testing.T) {
 		t.Fatal("start")
 	}
 	port, got := fakeSocks(t)
-	rt.update(map[string]target{"nas.home.ts.net": {"100.64.0.7", port}})
+	rt.apply(planOf(map[string]target{"nas.home.ts.net": {"100.64.0.7", port}}, map[string]int{"100.64.0.7": port}))
 	s := client(t)
 	q, _ := new(dns.Msg).SetQuestion("nas.home.ts.net.", dns.TypeA).Pack()
 
@@ -264,10 +263,10 @@ func checkUDPBridge(t *testing.T, s *stack.Stack, homeIP string) {
 			t.Fatal("UDP association still open")
 		}
 	}
-	rt.update(map[string]target{"nas.home.ts.net": home})
+	rt.apply(planOf(map[string]target{"nas.home.ts.net": home}, map[string]int{home.IP: a}))
 	echo(dial(home.IP), "direct", "A")
 	both := map[string]target{"nas.home.ts.net": home, "nas.work.ts.net": work}
-	rt.update(both)
+	rt.apply(planOf(both, nil))
 	waitClosed(closedA)
 	rt.RLock()
 	workIP := rt.names["nas.work.ts.net."]
@@ -275,25 +274,23 @@ func checkUDPBridge(t *testing.T, s *stack.Stack, homeIP string) {
 	first, second := dial(homeIP), dial(workIP)
 	echo(first, string(make([]byte, 1200)), "A")
 	echo(second, "second", "B")
-	rt.update(both)
+	rt.apply(planOf(both, nil))
 	echo(first, "again", "A")
-	rt.update(map[string]target{"nas.work.ts.net": work})
+	rt.apply(planOf(map[string]target{"nas.work.ts.net": work}, nil))
 	waitClosed(closedA)
 	echo(second, "still here", "B")
-	rt.update(nil)
+	rt.apply(routePlan{})
 	waitClosed(closedB)
 
-	rt.setSubnets([]subnet{{netip.MustParsePrefix("10.1.11.0/24"), a}}, nil)
+	rt.apply(routePlan{Subnets: map[string]int{"10.1.11.0/24": a}})
 	echo(dial("10.1.11.7"), "subnet", "A")
-	rt.setSubnets(nil, nil)
-	rt.update(nil)
+	rt.apply(routePlan{})
 	waitClosed(closedA)
 }
 
 func checkSubnetTCP(t *testing.T, s *stack.Stack, port int, got chan string) {
-	defer rt.setSubnets(nil, nil)
-	subnets := []subnet{{netip.MustParsePrefix("10.1.11.0/24"), port}}
-	rt.setSubnets(subnets, nil)
+	subnets := map[string]int{"10.1.11.0/24": port}
+	rt.apply(routePlan{Subnets: subnets})
 	b := make([]byte, 4)
 	c, err := gonet.DialTCP(s, addr("10.1.11.227", 5432), ipv4.ProtocolNumber)
 	if err != nil {
@@ -315,7 +312,7 @@ func checkSubnetTCP(t *testing.T, s *stack.Stack, port int, got chan string) {
 		t.Fatal(err)
 	}
 	defer l.Close()
-	rt.setSubnets(subnets, []int{os.Getpid()})
+	rt.apply(routePlan{Subnets: subnets, Daemons: map[int]int{port: os.Getpid()}})
 	c, err = gonet.DialTCPWithBind(context.Background(), s, addr("198.19.255.254", l.Addr().(*net.TCPAddr).Port),
 		addr("10.1.11.227", 5432), ipv4.ProtocolNumber)
 	if err != nil {

@@ -7,8 +7,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +17,6 @@ import (
 	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
 	"github.com/xjasonlyu/tun2socks/v2/core/device/iobased"
 	"golang.org/x/net/proxy"
-	"local/taildeck/route"
 )
 
 const dnsIP = "198.19.255.253"
@@ -30,71 +27,15 @@ type target struct {
 }
 type router struct {
 	sync.RWMutex
-	names  map[string]string
-	routes map[string]target
-	direct map[string]target
-	ids    map[string]string
-	flows  map[*udpFlow]struct{}
-	// Accepted subnet routes and the daemons whose own traffic must bypass them.
+	names   map[string]string // DNS name to synthetic address
+	routes  map[string]target // synthetic address to device
+	direct  map[string]int
 	subnets []subnet
-	daemons []int
-	// Peer addresses the Primary also uses. Reach these managed peers by name.
-	reserved []string
+	daemons map[int]int
+	ids     map[string]string
+	flows   map[*udpFlow]struct{}
 }
 
-func (r *router) update(m map[string]target) { r.updateWithAliases(m, nil) }
-
-func (r *router) updateWithAliases(m map[string]target, aliases map[string]string) {
-	r.Lock()
-	defer r.Unlock()
-	r.names = map[string]string{}
-	r.routes = map[string]target{}
-	r.direct = map[string]target{}
-	ambiguous := map[string]bool{}
-	for name, t := range m {
-		key := name + "/" + t.IP
-		ip := r.ids[key]
-		if ip == "" {
-			n := len(r.ids) + 1
-			if n >= 65280 {
-				continue
-			}
-			ip = fmt.Sprintf("198.19.%d.%d", n/256, n%256)
-			r.ids[key] = ip
-		}
-		r.names[strings.ToLower(name)+"."] = ip
-		r.routes[ip] = t
-		if route.IsPeer(t.IP) && !ambiguous[t.IP] && !slices.Contains(r.reserved, t.IP) {
-			if prev, exists := r.direct[t.IP]; exists && prev.Port != t.Port {
-				delete(r.direct, t.IP)
-				ambiguous[t.IP] = true
-			} else {
-				r.direct[t.IP] = t
-			}
-		}
-	}
-	for f := range r.flows {
-		if t, ok := r.lookup(f.local); !ok || t != f.target {
-			f.cancel()
-		}
-	}
-	for alias, name := range aliases {
-		if ip := r.names[name+"."]; ip != "" && r.names[alias+"."] == "" {
-			r.names[alias+"."] = ip
-		}
-	}
-}
-
-func (r *router) directIPs() []string {
-	r.RLock()
-	defer r.RUnlock()
-	ips := make([]string, 0, len(r.direct))
-	for ip := range r.direct {
-		ips = append(ips, ip)
-	}
-	sort.Strings(ips)
-	return ips
-}
 func (r *router) answer(q *dns.Msg) *dns.Msg {
 	a := new(dns.Msg)
 	a.SetReply(q)
@@ -180,10 +121,8 @@ func (r *router) HandleTCP(c adapter.TCPConn) {
 			r.serveTCPDNS(c)
 			return
 		}
-		r.RLock()
-		t, ok := r.lookup(local)
-		r.RUnlock()
-		if !ok || isSubnetIP(local) && r.fromDaemon(true, id.RemotePort, id.LocalPort) {
+		t, ok := r.admit(true, local, id.RemotePort, id.LocalPort)
+		if !ok {
 			return
 		}
 		d, e := proxy.SOCKS5("tcp", fmt.Sprintf("127.0.0.1:%d", t.Port), nil, &net.Dialer{Timeout: 10 * time.Second})

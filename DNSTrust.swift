@@ -20,10 +20,7 @@ enum DNSTrust {
   }
 
   static func installed() -> Set<String> {
-    let uid = getuid()
-    let primary = URL(fileURLWithPath: "/var/db/np.com.krishant.taildeck.dns-\(uid).json")
-    let fallback = URL(fileURLWithPath: "/var/db/local.taildeck.dns-\(uid).json")
-    let file = FileManager.default.fileExists(atPath: primary.path) ? primary : fallback
+    let file = URL(fileURLWithPath: "/var/db/np.com.krishant.taildeck.dns-\(getuid()).json")
     let domains = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: file))) ?? []
     return Set(domains)
   }

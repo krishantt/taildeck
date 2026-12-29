@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
-	"local/taildeck/route"
 )
 
 const maxUDPFlows = 256
@@ -22,29 +21,13 @@ type udpFlow struct {
 	cancel context.CancelFunc
 }
 
-// Caller holds the routing table lock.
-func (r *router) lookup(local string) (target, bool) {
-	t, ok := r.routes[local]
-	if !ok {
-		t, ok = r.direct[local]
-	}
-	if !ok {
-		t, ok = r.lookupSubnet(local)
-	}
-	return t, ok
-}
-
 func (r *router) forwardUDP(c adapter.UDPConn) {
 	id := c.ID()
 	local := id.LocalAddress.String()
-	subnet := isSubnetIP(local)
-	if subnet && r.fromDaemon(false, id.RemotePort, id.LocalPort) {
-		c.Close()
-		return
-	}
+	t, ok := r.admit(false, local, id.RemotePort, id.LocalPort)
 	r.Lock()
-	t, ok := r.lookup(local)
-	if !ok || len(r.flows) >= maxUDPFlows || id.LocalPort == 0 || !subnet && !route.IsPeer(t.IP) {
+	// The plan may have changed since the flow was admitted.
+	if now, _ := r.lookup(local); !ok || now != t || len(r.flows) >= maxUDPFlows || id.LocalPort == 0 {
 		r.Unlock()
 		c.Close()
 		return

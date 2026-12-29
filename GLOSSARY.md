@@ -9,3 +9,5 @@
 - **Tailscale client**: the one way TailDeck runs the Tailscale command line, for the Primary or for a managed profile.
 - **Route request**: what the router asks the privileged helper to install. The helper validates every request.
 - **DNS trust**: the user’s approval for a network to answer names under a custom suffix.
+- **Route table**: the routes the privileged helper has installed for a session, and the ones the Mac refused.
+- **Device check**: the ping, name and port test on a device’s page.

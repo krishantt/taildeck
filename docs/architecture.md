@@ -1,6 +1,6 @@
 # TailDeck architecture
 
-This describes the macOS package shipped in [v0.5.0](https://github.com/krishantt/taildeck/releases/tag/v0.5.0). See the [roadmap](roadmap.md) for proposed changes.
+This describes the macOS package shipped in [v0.5.1](https://github.com/krishantt/taildeck/releases/tag/v0.5.1). See the [roadmap](roadmap.md) for proposed changes.
 
 ## Who owns each connection?
 
@@ -18,14 +18,16 @@ Suppose two networks both assign `100.64.0.7` to a NAS. Use the full name to cho
 2. The router sends the [privileged helper](../helper/main.go) the names, eligible direct addresses and search policy. The helper validates the request, configures a shared utun interface and passes its file descriptor back over a Unix socket.
 3. [Temporary macOS DNS settings](../helperdns/helperdns.go) direct matching queries to `198.19.255.253`. The [router](../router/main.go) answers A queries with distinct synthetic addresses in `198.19.0.0/16`. Both NAS names can therefore resolve to different addresses.
 4. The router receives packets from utun and uses the destination to select the profile. TCP uses SOCKS5 CONNECT. [UDP](../router/udp.go) keeps a SOCKS5 UDP association per flow and discards replies from unexpected peers. A changed or withdrawn route cancels the affected associations.
-5. The helper also installs individual IPv4 host routes for eligible direct addresses. When two managed profiles claim the same address, or the Primary also uses it, the router omits that direct route. Use full names when another VPN also uses the address.
+5. The helper also installs individual IPv4 host routes for eligible direct addresses. When two managed profiles claim the same address, or the Primary also uses it, the route plan omits that direct route and the device page says why. Use full names when another VPN also uses the address.
 
 [Tunnel.swift](../Tunnel.swift) runs the router. The helper only routes selected destinations and never installs an internet default route.
 
 ## Where decisions live
 
-- [RoutePlan.swift](../RoutePlan.swift) turns one snapshot of the connected networks into the routes to install and a reason for each one skipped.
-- [ProfileLifecycle.swift](../ProfileLifecycle.swift) turns each status poll into a profile’s state and says when to open a sign-in page. `Deck` in [Taildeck.swift](../Taildeck.swift) owns the processes and carries this out.
+- [RoutePlan.swift](../RoutePlan.swift) turns one snapshot of the connected networks into the routes to install and a reason for each one skipped. It resolves every conflict between networks; the [router](../router/table.go) applies the result as one swap.
+- [ProfileLifecycle.swift](../ProfileLifecycle.swift) turns each status poll into a profile’s state and the next actions, such as starting a login or opening a sign-in page. `Deck` in [Taildeck.swift](../Taildeck.swift) owns the processes and carries this out.
+- [DeviceCheck.swift](../DeviceCheck.swift) tests a device. It asks the managed daemon about a port, because the router accepts connections before it reaches the device. Tools such as `nc -z` always succeed through TailDeck for the same reason.
+- [helper/routes.go](../helper/routes.go) owns the Mac’s routes for a session, retries refused ones and reports the reason back to the app.
 - [route/request.go](../route/request.go) defines and validates the router’s request. The helper runs that validation itself, as root.
 
 The [glossary](../GLOSSARY.md) names these concepts. [ADR 0001](adr/0001-remove-network-extension.md) explains why there is no Network Extension build.
@@ -34,7 +36,7 @@ The [glossary](../GLOSSARY.md) names these concepts. [ADR 0001](adr/0001-remove-
 
 A profile with **Use subnet routes** on runs its daemon with `--accept-routes`. The app reads each peer’s `PrimaryRoutes`, keeps canonical private IPv4 ranges and drops any that overlap a local interface or another active network. The router sends matching destinations to that profile’s SOCKS port with the address unchanged. The helper validates the ranges again, checks them against the Mac’s interfaces on every update and installs them on the shared utun. A range that overlaps a newly joined network is withdrawn on the next update, within about 15 seconds.
 
-Userspace daemons do not bind their sockets around the Mac’s routes. Without a guard, a daemon that lacks a route, or that probes a peer’s private endpoint inside an accepted range, would send traffic back into the router indefinitely. For subnet destinations the router therefore asks macOS whether one of TailDeck’s own daemons owns the source port and refuses the flow if so.
+Userspace daemons do not bind their sockets around the Mac’s routes. Without a guard, a daemon that lacks a route, or that probes a peer’s private endpoint inside an accepted range, would send traffic back into the router indefinitely. The router therefore asks macOS who owns the source port. It refuses subnet flows from any TailDeck daemon, and device-address flows from the daemon that serves that device.
 
 ## DNS conflicts and trust
 

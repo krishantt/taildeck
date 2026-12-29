@@ -175,19 +175,20 @@ import Foundation
       subnets: ["10.1.11.0/24", "172.16.0.0/16", "192.168.0.0/16"])
     let home = RoutePlan.Network(
       id: "home", port: 22222, peers: [router: "100.64.0.1"], subnets: ["172.16.5.0/24"])
-    let plan = RoutePlan(networks: [work, home], native: nil, local: lan, daemons: [9, 7])
+    let plan = RoutePlan(networks: [work, home], native: nil, local: lan, daemons: [21111: 9, 22222: 7])
     // A duplicate router name loses its name, not the subnets behind it.
     precondition(plan.conflicts.blocked == [router])
     precondition(
-      plan.skippedSubnets == [
+      plan.skipped == [
+        "100.64.0.1": "Also used on another network",
         "172.16.0.0/16": "Also offered by another network",
         "172.16.5.0/24": "Also offered by another network",
         "192.168.0.0/16": "Overlaps your local network",
       ])
     let expected: NSDictionary = [
       "names": ["db.work.internal": ["IP": "100.64.0.2", "Port": 21111, "UniqueShort": true] as NSDictionary],
-      "noSearch": true, "subnets": ["10.1.11.0/24": 21111], "daemons": [7, 9],
-      "reserved": [String](),
+      "noSearch": true, "subnets": ["10.1.11.0/24": 21111], "daemons": ["21111": 9, "22222": 7],
+      "direct": ["100.64.0.2": 21111],
     ]
     let actual = try json(plan)
     precondition(actual == expected, "\(actual)")
@@ -195,7 +196,7 @@ import Foundation
     // Subnets alone still route when every name is a duplicate.
     let bare = RoutePlan.Network(
       id: "bare", port: 23333, peers: [router: "100.64.0.1"], subnets: ["10.9.0.0/16"])
-    let only = try json(RoutePlan(networks: [bare, home], native: nil, local: [], daemons: [7]))
+    let only = try json(RoutePlan(networks: [bare, home], native: nil, local: [], daemons: [:]))
     precondition((only["names"] as! NSDictionary).count == 0)
     precondition(only["subnets"] as! NSDictionary == ["10.9.0.0/16": 23333, "172.16.5.0/24": 22222])
 
@@ -203,16 +204,30 @@ import Foundation
     let native = #"{"BackendState":"Running","Peer":{"1":{"PrimaryRoutes":["10.9.1.0/24"]}}}"#
     for (state, skipped) in [("Running", 1), ("Stopped", 0)] {
       let app = try status(native.replacingOccurrences(of: "Running", with: state))
-      let result = RoutePlan(networks: [bare], native: app, local: [], daemons: [])
-      precondition(result.skippedSubnets.filter { $0.key == "10.9.0.0/16" }.count == skipped)
+      let result = RoutePlan(networks: [bare], native: app, local: [], daemons: [:])
+      precondition(result.skipped.filter { $0.key == "10.9.0.0/16" }.count == skipped)
     }
     // An address the Primary also uses stays with the official app.
-    let shared = #"{"BackendState":"Running","Peer":{"1":{"TailscaleIPs":["100.64.0.2","fd7a::2"]},"2":{"TailscaleIPs":["100.64.0.99"]}}}"#
-    for (state, reserved) in [("Running", ["100.64.0.2"]), ("Stopped", [])] {
+    let shared = #"{"BackendState":"Running","Self":{"TailscaleIPs":["100.64.0.3"]},"Peer":{"1":{"TailscaleIPs":["100.64.0.2","fd7a::2"]},"2":{"TailscaleIPs":["100.64.0.99"]}}}"#
+    let three = RoutePlan.Network(
+      id: "three", port: 21111,
+      peers: ["a.w.internal": "100.64.0.2", "b.w.internal": "100.64.0.3", "c.w.internal": "100.64.0.4"],
+      subnets: [])
+    for (state, direct) in [
+      ("Running", ["100.64.0.4"]), ("Stopped", ["100.64.0.2", "100.64.0.3", "100.64.0.4"]),
+    ] {
       let app = try status(shared.replacingOccurrences(of: "Running", with: state))
-      let result = try json(RoutePlan(networks: [work], native: app, local: lan, daemons: []))
-      precondition(result["reserved"] as! [String] == reserved)
+      let result = RoutePlan(networks: [three], native: app, local: [], daemons: [:])
+      let routed = try json(result)
+      precondition((routed["direct"] as! [String: Int]).keys.sorted() == direct)
+      precondition((routed["names"] as! NSDictionary).count == 3 && result.skipped.count == 3 - direct.count)
     }
+    // Keep in step with TestDecodeRejects in route/request_test.go.
+    for ip in [
+      "100.100.100.100", "100.64.0.0", "100.127.255.255", "100.63.255.255", "100.128.0.0",
+      "127.0.0.1", "192.168.1.1", "0100.64.0.1", "100.064.0.1", "", "not-an-ip", "::ffff:100.64.0.1",
+    ] { precondition(!isPeerAddress(ip), ip) }
+    precondition(isPeerAddress("100.64.0.1") && isPeerAddress("100.127.255.254"))
     // One failed poll keeps the Primary. Signing out or repeated failure clears it.
     let account = try status(#"{"BackendState":"Running","CurrentTailnet":{"Name":"home"}}"#)
     let signedOut = try status(#"{"BackendState":"NeedsLogin"}"#)
@@ -226,12 +241,7 @@ import Foundation
     snapshot.observe(account)
     snapshot.observe(signedOut)
     precondition(snapshot.status == nil)
-    // Without subnets the payload must not change when a daemon restarts.
-    let plain = RoutePlan.Network(id: "p", port: 1, peers: ["a.home.ts.net": "100.64.0.3"], subnets: [])
-    precondition(
-      RoutePlan(networks: [plain], native: nil, local: [], daemons: [1]).payload
-        == RoutePlan(networks: [plain], native: nil, local: [], daemons: [2]).payload)
-    precondition(RoutePlan(networks: [], native: nil, local: [], daemons: [1]).payload == nil)
+    precondition(RoutePlan(networks: [], native: nil, local: [], daemons: [1: 1]).payload == nil)
   }
 
   static func lifecycle() throws {
@@ -240,17 +250,20 @@ import Foundation
     let asking = try status(#"{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/1"}"#)
     let up = try status(
       #"{"BackendState":"Running","CurrentTailnet":{"Name":"w","MagicDNSSuffix":"work.internal"},"Peer":{"1":{"DNSName":"nas.work.internal.","TailscaleIPs":["fd7a::1","100.64.0.1"],"Online":true},"2":{"DNSName":"evil.other.internal.","TailscaleIPs":["100.64.0.2"],"PrimaryRoutes":["10.1.11.0/24","0.0.0.0/0","8.8.8.0/24"]}}}"#)
-    func see(_ l: inout ProfileLifecycle, _ s: TailscaleStatus?, failed: Bool = false, trust: Bool = true) -> URL? {
-      l.observe(s, loginFailed: failed) { _ in trust }
+    func see(
+      _ l: inout ProfileLifecycle, _ s: TailscaleStatus?, _ login: ProfileLifecycle.Login = .running,
+      trust: Bool = true
+    ) -> [ProfileLifecycle.Action] {
+      l.observe(s, login: login) { _ in trust }
     }
     // Adding a profile opens the sign-in page once.
     var added = ProfileLifecycle(customServer: false, opensBrowser: true)
     precondition(added.state.label == "Starting…")
-    precondition(see(&added, waiting) == nil && added.state.label == "Preparing sign-in…")
-    precondition(see(&added, asking) == page && added.signInURL == page && !added.opensBrowser)
-    precondition(see(&added, asking) == nil && added.offered(page) == nil)
-    precondition(see(&added, waiting) == nil && added.signInURL == page)
-    precondition(see(&added, up) == nil && added.healthy && added.signInURL == nil)
+    precondition(see(&added, waiting, .none) == [.logIn] && added.state.label == "Preparing sign-in…")
+    precondition(see(&added, asking) == [.openPage(page)] && added.signInURL == page && !added.opensBrowser)
+    precondition(see(&added, asking) == [] && added.offered(page) == nil)
+    precondition(see(&added, waiting) == [] && added.signInURL == page)
+    precondition(see(&added, up) == [] && added.healthy && added.signInURL == nil)
     precondition(added.peers == ["nas.work.internal": "100.64.0.1"])
     precondition(added.onlinePeers == ["nas.work.internal"] && added.subnets == ["10.1.11.0/24"])
     precondition(added.offered(page) == nil && added.connected)
@@ -259,26 +272,50 @@ import Foundation
     precondition(added.connected && !added.healthy && added.peers.count == 1)
     // Reconnecting a saved profile never opens the browser by itself.
     var saved = ProfileLifecycle(customServer: false)
-    precondition(see(&saved, asking) == nil && saved.signInURL == page)
+    precondition(see(&saved, asking) == [] && saved.signInURL == page)
     // Only a chosen custom server may open another host.
     let other = URL(string: "https://headscale.example.com/a")!
     var official = ProfileLifecycle(customServer: false, opensBrowser: true)
     precondition(official.offered(other) == nil && official.signInURL == other)
     var custom = ProfileLifecycle(customServer: true, opensBrowser: true)
-    precondition(custom.offered(other) == other)
+    precondition(custom.offered(other) == .openPage(other))
     var plain = ProfileLifecycle(customServer: true, opensBrowser: true)
     let insecure = try status(#"{"BackendState":"NeedsLogin","AuthURL":"http://headscale.example.com"}"#)
-    precondition(see(&plain, insecure) == nil && plain.signInURL == nil && plain.opensBrowser)
-    precondition(see(&plain, waiting, failed: true) == nil && plain.state == .loginFailed && !plain.opensBrowser)
+    precondition(see(&plain, insecure) == [] && plain.signInURL == nil && plain.opensBrowser)
+    precondition(see(&plain, waiting, .failed) == [] && plain.state == .loginFailed && !plain.opensBrowser)
     // Nothing is exposed for routing before DNS trust.
     var untrusted = ProfileLifecycle(customServer: false)
-    precondition(see(&untrusted, up, trust: false) == nil && untrusted.pendingSuffix == "work.internal")
+    precondition(see(&untrusted, up, trust: false) == [] && untrusted.pendingSuffix == "work.internal")
     precondition(!untrusted.connected && untrusted.peers.isEmpty)
     let nameless = try status(#"{"BackendState":"Running","CurrentTailnet":{"Name":"w"}}"#)
-    precondition(see(&untrusted, nameless) == nil && untrusted.state == .invalidSuffix)
+    precondition(see(&untrusted, nameless) == [] && untrusted.state == .invalidSuffix)
+    // Signing out later, as when a key expires, starts one new login.
+    for ended in [ProfileLifecycle.Login.finished, .failed] {
+      var expired = ProfileLifecycle(customServer: false)
+      precondition(see(&expired, up, .none) == [.logIn] && expired.connected)
+      precondition(see(&expired, up, ended) == [] && expired.connected)
+      precondition(see(&expired, waiting, ended) == [.logIn])
+      precondition(expired.state.label == "Preparing sign-in…" && !expired.connected)
+      precondition(see(&expired, waiting) == [] && expired.offered(page) == nil)
+      precondition(expired.signInURL == page)
+      precondition(see(&expired, up, ended) == [] && expired.connected)
+    }
+    // A login that fails before connecting is reported, not retried.
+    var refused = ProfileLifecycle(customServer: false)
+    precondition(see(&refused, waiting, .none) == [.logIn])
+    for _ in 0..<2 { precondition(see(&refused, waiting, .failed) == [] && refused.state == .loginFailed) }
+    // Turning a network off outside TailDeck does not start a login.
+    let stopped = try status(#"{"BackendState":"Stopped"}"#)
+    precondition(see(&added, up, .finished) == [] && see(&added, stopped, .finished) == [])
+    // Only a daemon that lost its port is relaunched, three times at most.
     var launching = ProfileLifecycle(customServer: false)
-    for _ in 0..<3 { precondition(launching.mayRelaunch); launching.launched() }
-    precondition(!launching.mayRelaunch && !added.mayRelaunch)
+    for _ in 0..<3 {
+      precondition(launching.daemonStopped(portTaken: true) == .relaunch)
+      launching.launched()
+    }
+    precondition(launching.daemonStopped(portTaken: true) == .giveUp)
+    precondition(ProfileLifecycle(customServer: false).daemonStopped(portTaken: false) == .giveUp)
+    precondition(added.daemonStopped(portTaken: true) == .giveUp)
   }
 
   static func client() throws {
@@ -293,6 +330,7 @@ import Foundation
         status) echo '{"BackendState":"Running"}' ;;
         ping) echo "pong from nas ($4) via 192.0.2.1:1 in 3ms" ;;
         up) echo '{"AuthURL":"http://no.example"}'; sleep 0.2; echo '{"AuthURL":"https://yes.example"}'; exit 3 ;;
+        nc) [ "$3" = 5432 ] ;;
         hang) exec sleep 20 ;;
         *) exit 1 ;;
       esac
@@ -301,6 +339,13 @@ import Foundation
     let managed = TailscaleClient(executable: script, socket: "/s")
     precondition(managed.status()?.connected == true && managed.ping("100.64.0.1") == "Direct · 3ms")
     precondition(!managed.succeeds(["set"]) && managed.succeeds(["status"]))
+    // The port result comes from the daemon, never from a connection through the router.
+    func check(_ port: UInt16?, blocked: Bool = false) -> [String] {
+      DeviceCheck(address: "100.64.0.1", ip: "100.64.0.1", client: managed, blocked: blocked).run(port: port)
+    }
+    precondition(check(5432) == ["Peer: Direct · 3ms", "System DNS: IP only", "TCP 5432: Open"])
+    precondition(check(1).last == "TCP 1: Unreachable" && check(nil).count == 2)
+    precondition(check(5432, blocked: true).suffix(2) == ["System DNS: Conflict", "TCP 5432: Skipped"])
     let start = Date()
     precondition(!managed.run(["hang"], timeout: 0.3).succeeded && Date().timeIntervalSince(start) < 5)
     let offered = DispatchSemaphore(value: 0)

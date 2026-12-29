@@ -1,8 +1,15 @@
 import Foundation
 
-// Decides what a managed profile is doing from each status poll.
-// Deck owns the processes and performs the actions this returns.
+// Decides what a managed profile is doing and what to do next.
+// Deck reports events and performs the actions this returns.
 struct ProfileLifecycle {
+  enum Action: Equatable {
+    case logIn
+    case openPage(URL)
+    case relaunch
+    case giveUp
+  }
+  enum Login { case none, running, finished, failed }
   enum State: Equatable {
     case waiting(String)
     case signIn(URL)
@@ -33,6 +40,8 @@ struct ProfileLifecycle {
   // True after the user adds a profile, until its sign-in page opens or login ends.
   private(set) var opensBrowser: Bool
   private var launches = 0
+  // The current login attempt succeeded, so a later sign-out needs a new one.
+  private var loginServed = false
   private let customServer: Bool
 
   init(customServer: Bool, opensBrowser: Bool = false) {
@@ -44,14 +53,15 @@ struct ProfileLifecycle {
   var healthy: Bool { connected && !health.stale }
   var pendingSuffix: String? { if case .dnsApproval(let domain) = state { domain } else { nil } }
   var signInURL: URL? { if case .signIn(let url) = state { url } else { nil } }
-  // A daemon that never answered may have lost a race for its port.
-  var mayRelaunch: Bool { health.lastSuccess == nil && launches < 3 }
-
   mutating func launched() { launches += 1 }
   mutating func loginCouldNotStart() { state = .loginUnavailable }
 
-  // Both return a sign-in page to open now, at most once per added profile.
-  mutating func offered(_ url: URL) -> URL? {
+  // A daemon that never answered may have lost a race for its port.
+  func daemonStopped(portTaken: Bool) -> Action {
+    portTaken && health.lastSuccess == nil && launches < 3 ? .relaunch : .giveUp
+  }
+  // Opens the sign-in page at most once per added profile.
+  mutating func offered(_ url: URL) -> Action? {
     switch state {
     case .connected, .dnsApproval, .invalidSuffix: return nil
     default: break
@@ -59,30 +69,40 @@ struct ProfileLifecycle {
     state = .signIn(url)
     guard opensBrowser else { return nil }
     opensBrowser = false
-    return customServer || url.host == "login.tailscale.com" ? url : nil
+    return customServer || url.host == "login.tailscale.com" ? .openPage(url) : nil
   }
   mutating func observe(
-    _ status: TailscaleStatus?, loginFailed: Bool, trusts: (String) -> Bool
-  ) -> URL? {
+    _ status: TailscaleStatus?, login: Login, trusts: (String) -> Bool
+  ) -> [Action] {
     health.record(status != nil)
-    guard let status else { return nil }
+    guard let status else { return [] }
+    // An expired key signs a connected device out after its login has ended.
+    let signedOut = status.BackendState == "NeedsLogin" && loginServed && login != .running
+    let actions: [Action] = login == .none || signedOut ? [.logIn] : []
+    if !actions.isEmpty { loginServed = false }
     guard status.connected else {
       if let url = secureURL(status.AuthURL) ?? signInURL {
         state = .signIn(url)
-        return offered(url)
+        return actions + [offered(url)].compactMap { $0 }
       }
-      state = loginFailed ? .loginFailed : .waiting(status.BackendState)
-      if loginFailed { opensBrowser = false }
-      return nil
+      let failed = login == .failed && actions.isEmpty
+      state = failed ? .loginFailed : .waiting(status.BackendState)
+      if failed { opensBrowser = false }
+      return actions
     }
+    connect(status, trusts)
+    return actions
+  }
+  private mutating func connect(_ status: TailscaleStatus, _ trusts: (String) -> Bool) {
+    loginServed = true
     opensBrowser = false
     guard let domain = DNSTrust.suffix(status.CurrentTailnet?.MagicDNSSuffix) else {
       state = .invalidSuffix
-      return nil
+      return
     }
     guard trusts(domain) else {
       state = .dnsApproval(domain)
-      return nil
+      return
     }
     state = .connected
     peers = [:]
@@ -97,6 +117,5 @@ struct ProfileLifecycle {
         if peer.Online == true { onlinePeers.insert(name) }
       }
     }
-    return nil
   }
 }
