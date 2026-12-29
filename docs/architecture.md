@@ -1,6 +1,6 @@
 # TailDeck architecture
 
-This describes the macOS package shipped in [v0.5.2](https://github.com/krishantt/taildeck/releases/tag/v0.5.2). See the [roadmap](roadmap.md) for proposed changes.
+This describes the macOS package shipped in [v0.5.3](https://github.com/krishantt/taildeck/releases/tag/v0.5.3). See the [roadmap](roadmap.md) for proposed changes.
 
 ## Who owns each connection?
 
