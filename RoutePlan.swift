@@ -21,6 +21,8 @@ struct RoutePlan {
     var noSearch = false
     var subnets: [String: Int] = [:]
     var daemons: [Int32] = []
+    // Addresses the Primary also uses. The router leaves them to the official app.
+    var reserved: [String] = []
   }
   let conflicts: DNSConflicts
   // Reasons, keyed by range.
@@ -50,6 +52,10 @@ struct RoutePlan {
       for subnet in network.subnets where skippedSubnets[subnet] == nil {
         plan.subnets[subnet] = network.port
       }
+    }
+    if let native, native.connected {
+      let taken = Set((native.Peer ?? [:]).values.flatMap { $0.TailscaleIPs ?? [] })
+      plan.reserved = taken.intersection(networks.flatMap(\.peers.values)).sorted()
     }
     if !plan.subnets.isEmpty { plan.daemons = daemons.sorted() }
     let encoder = JSONEncoder()

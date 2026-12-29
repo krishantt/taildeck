@@ -3,6 +3,7 @@ package main
 import (
 	"net"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -46,5 +47,31 @@ func TestWithoutLocal(t *testing.T) {
 	lan := []net.Addr{&net.IPNet{IP: net.IPv4(10, 1, 11, 20), Mask: net.CIDRMask(24, 32)}, &net.IPNet{IP: net.ParseIP("fe80::1"), Mask: net.CIDRMask(64, 128)}}
 	if got := withoutLocal([]string{"10.1.0.0/16", "10.1.11.0/25", "10.2.0.0/22", "100.64.0.1"}, lan); !reflect.DeepEqual(got, []string{"10.2.0.0/22", "100.64.0.1"}) {
 		t.Fatal(got)
+	}
+}
+
+func TestSyncRoutesRetriesOccupiedRoute(t *testing.T) {
+	real := runRoute
+	defer func() { runRoute = real }()
+	occupied, calls := true, []string{}
+	runRoute = func(args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args[1:4], " "))
+		if occupied && args[1] == "add" {
+			return []byte("add net 10.1.11.0: gateway utun9: File exists"), nil
+		}
+		return nil, nil
+	}
+	installed, want := map[string]bool{}, []string{"10.1.11.0/24"}
+	syncRoutes("utun9", installed, want)
+	syncRoutes("utun9", installed, nil) // must not delete another VPN's route
+	if len(installed) != 0 || !reflect.DeepEqual(calls, []string{"add -net 10.1.11.0/24"}) {
+		t.Fatal(installed, calls)
+	}
+	occupied = false
+	syncRoutes("utun9", installed, want)
+	syncRoutes("utun9", installed, want)
+	syncRoutes("utun9", installed, nil)
+	if len(installed) != 0 || !reflect.DeepEqual(calls[1:], []string{"add -net 10.1.11.0/24", "delete -net 10.1.11.0/24"}) {
+		t.Fatal(installed, calls)
 	}
 }

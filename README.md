@@ -59,7 +59,7 @@ TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overl
 | TCP and UDP services using full names, short names (for private suffixes), or direct peer IPs | Inbound listeners, multicast and ICMP |
 | Private IPv4 subnets advertised by a managed network, when you turn them on | Public, IPv6 and default (exit node) routes |
 | macOS system DNS and search domains | Short names for public-looking custom domains and apps that bypass system DNS |
-| Full peer names such as `nas.home.ts.net`, `db.work.internal` and `git.vpn.example.org` | Direct IP routing when two managed tailnets assign the same IP |
+| Full peer names such as `nas.home.ts.net`, `db.work.internal` and `git.vpn.example.org` | Direct IP routing to a managed device whose IP is also used on another connected network |
 
 ### Subnet routes
 

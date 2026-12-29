@@ -25,6 +25,7 @@ type routePlan struct {
 	NoSearch bool
 	Subnets  map[string]int
 	Daemons  []int
+	Reserved []string
 }
 
 func (p routePlan) tables() (map[string]target, map[string]string, []subnet, error) {
@@ -85,6 +86,7 @@ func runClient() error {
 		}
 		sort.Strings(names)
 		rt.setSubnets(subnets, plan.Daemons)
+		rt.setReserved(plan.Reserved)
 		rt.updateWithAliases(m, aliases)
 		c.SetDeadline(time.Now().Add(8 * time.Second))
 		routes := rt.directIPs()

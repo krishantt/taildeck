@@ -71,3 +71,18 @@ func TestFilteredShortNames(t *testing.T) {
 		t.Fatal("stale alias")
 	}
 }
+
+func TestPrimaryKeepsItsAddress(t *testing.T) {
+	r := router{ids: map[string]string{}}
+	peers := map[string]target{"nas.work.internal": {"100.64.0.7", 21111}, "git.work.internal": {"100.64.0.8", 21111}}
+	r.setReserved([]string{"100.64.0.7"})
+	r.update(peers)
+	if got := r.directIPs(); !reflect.DeepEqual(got, []string{"100.64.0.8"}) || r.routes[r.names["nas.work.internal."]] != peers["nas.work.internal"] {
+		t.Fatal(got, r.routes)
+	}
+	r.setReserved(nil)
+	r.update(peers)
+	if len(r.directIPs()) != 2 {
+		t.Fatal("reservation outlived the Primary")
+	}
+}

@@ -123,7 +123,8 @@ final class Deck: ObservableObject {
   @Published var ready = false
   @Published var error = ""
   @Published var loginItemEnabled = SMAppService.mainApp.status == .enabled
-  @Published var primary: TailscaleStatus?
+  @Published private var primarySnapshot = PrimarySnapshot()
+  var primary: TailscaleStatus? { primarySnapshot.status }
   @Published var changing = false
   @Published var checked = false
   var request = 0
@@ -153,16 +154,16 @@ final class Deck: ObservableObject {
     checking = true
     DispatchQueue.global().async {
       if let command { TailscaleClient.native.succeeds(command) }
-      let result = TailscaleClient.native.status().flatMap { $0.hasAccount ? $0 : nil }
+      let result = TailscaleClient.native.status()
       DispatchQueue.main.async {
         guard token == self.request else { return }
         let firstCheck = !self.checked
         self.checking = false
         self.changing = false
         self.checked = true
-        self.primary = result
+        self.primarySnapshot.observe(result)
         self.sync()
-        if let suffix = result?.CurrentTailnet?.MagicDNSSuffix, !suffix.isEmpty {
+        if let suffix = self.suffix, !suffix.isEmpty {
           for profile in self.profiles
           where self.saved[profile.id] == suffix && self.sessions[profile.id] != nil {
             self.toggle(profile, false)
@@ -173,7 +174,7 @@ final class Deck: ObservableObject {
             self.toggle(profile, true)
           }
         }
-        if let desired, result?.connected != desired {
+        if let desired, self.primary?.connected != desired {
           self.error = "Check the connection in Tailscale."
         }
       }

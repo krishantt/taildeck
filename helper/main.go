@@ -40,6 +40,11 @@ func routeKind(route string) string {
 	return "-host"
 }
 
+// Replaced in tests.
+var runRoute = func(args ...string) ([]byte, error) {
+	return exec.Command("/sbin/route", args...).CombinedOutput()
+}
+
 func syncRoutes(ifname string, installed map[string]bool, desired []string) {
 	want := make(map[string]bool, len(desired))
 	for _, ip := range desired {
@@ -47,7 +52,7 @@ func syncRoutes(ifname string, installed map[string]bool, desired []string) {
 	}
 	for ip := range installed {
 		if !want[ip] {
-			exec.Command("/sbin/route", "-n", "delete", routeKind(ip), ip, "-interface", ifname).Run()
+			runRoute("-n", "delete", routeKind(ip), ip, "-interface", ifname)
 			delete(installed, ip)
 		}
 	}
@@ -55,7 +60,8 @@ func syncRoutes(ifname string, installed map[string]bool, desired []string) {
 		if installed[ip] {
 			continue
 		}
-		if out, err := exec.Command("/sbin/route", "-n", "add", routeKind(ip), ip, "-interface", ifname).CombinedOutput(); err != nil {
+		// route exits 0 even when another VPN already owns the route.
+		if out, err := runRoute("-n", "add", routeKind(ip), ip, "-interface", ifname); err != nil || strings.Contains(string(out), "File exists") {
 			log.Printf("skipping route %s on %s: %v (%s)", ip, ifname, err, strings.TrimSpace(string(out)))
 			continue
 		}

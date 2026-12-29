@@ -18,7 +18,7 @@ Suppose two networks both assign `100.64.0.7` to a NAS. Use the full name to cho
 2. The router sends the [privileged helper](../helper/main.go) the names, eligible direct addresses and search policy. The helper validates the request, configures a shared utun interface and passes its file descriptor back over a Unix socket.
 3. [Temporary macOS DNS settings](../helperdns/helperdns.go) direct matching queries to `198.19.255.253`. The [router](../router/main.go) answers A queries with distinct synthetic addresses in `198.19.0.0/16`. Both NAS names can therefore resolve to different addresses.
 4. The router receives packets from utun and uses the destination to select the profile. TCP uses SOCKS5 CONNECT. [UDP](../router/udp.go) keeps a SOCKS5 UDP association per flow and discards replies from unexpected peers. A changed or withdrawn route cancels the affected associations.
-5. The helper also installs individual IPv4 host routes for eligible direct addresses. When two managed profiles claim the same address, the router omits that direct route. Use full names when another VPN also uses the address.
+5. The helper also installs individual IPv4 host routes for eligible direct addresses. When two managed profiles claim the same address, or the Primary also uses it, the router omits that direct route. Use full names when another VPN also uses the address.
 
 [Tunnel.swift](../Tunnel.swift) runs the router. The helper only routes selected destinations and never installs an internet default route.
 

@@ -88,6 +88,21 @@ struct RefreshHealth {
   }
 }
 
+// The Primary as last reported. A brief failure to read it must not release its
+// names, addresses and subnets to managed profiles.
+struct PrimarySnapshot {
+  private(set) var status: TailscaleStatus?
+  private var health = RefreshHealth()
+  mutating func observe(_ latest: TailscaleStatus?) {
+    health.record(latest != nil)
+    if let latest {
+      status = latest.hasAccount ? latest : nil
+    } else if health.stale {
+      status = nil
+    }
+  }
+}
+
 func portAvailable(_ port: Int) -> Bool {
   let fd = socket(AF_INET, SOCK_STREAM, 0)
   guard fd >= 0 else { return false }

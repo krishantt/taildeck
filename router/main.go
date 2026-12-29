@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,8 @@ type router struct {
 	// Accepted subnet routes and the daemons whose own traffic must bypass them.
 	subnets []subnet
 	daemons []int
+	// Peer addresses the Primary also uses. Reach these managed peers by name.
+	reserved []string
 }
 
 func (r *router) update(m map[string]target) { r.updateWithAliases(m, nil) }
@@ -61,7 +64,7 @@ func (r *router) updateWithAliases(m map[string]target, aliases map[string]strin
 		}
 		r.names[strings.ToLower(name)+"."] = ip
 		r.routes[ip] = t
-		if route.IsPeer(t.IP) && !ambiguous[t.IP] {
+		if route.IsPeer(t.IP) && !ambiguous[t.IP] && !slices.Contains(r.reserved, t.IP) {
 			if prev, exists := r.direct[t.IP]; exists && prev.Port != t.Port {
 				delete(r.direct, t.IP)
 				ambiguous[t.IP] = true

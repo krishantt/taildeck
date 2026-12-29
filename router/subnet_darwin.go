@@ -42,6 +42,12 @@ func (r *router) setSubnets(subnets []subnet, daemons []int) {
 	r.subnets, r.daemons = subnets, daemons
 }
 
+func (r *router) setReserved(ips []string) {
+	r.Lock()
+	defer r.Unlock()
+	r.reserved = ips
+}
+
 // Caller holds the routing table lock. The app withholds ranges that overlap
 // between profiles, so any match names the right profile.
 func (r *router) lookupSubnet(local string) (target, bool) {

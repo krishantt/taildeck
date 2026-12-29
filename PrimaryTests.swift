@@ -187,6 +187,7 @@ import Foundation
     let expected: NSDictionary = [
       "names": ["db.work.internal": ["IP": "100.64.0.2", "Port": 21111, "UniqueShort": true] as NSDictionary],
       "noSearch": true, "subnets": ["10.1.11.0/24": 21111], "daemons": [7, 9],
+      "reserved": [String](),
     ]
     let actual = try json(plan)
     precondition(actual == expected, "\(actual)")
@@ -205,6 +206,26 @@ import Foundation
       let result = RoutePlan(networks: [bare], native: app, local: [], daemons: [])
       precondition(result.skippedSubnets.filter { $0.key == "10.9.0.0/16" }.count == skipped)
     }
+    // An address the Primary also uses stays with the official app.
+    let shared = #"{"BackendState":"Running","Peer":{"1":{"TailscaleIPs":["100.64.0.2","fd7a::2"]},"2":{"TailscaleIPs":["100.64.0.99"]}}}"#
+    for (state, reserved) in [("Running", ["100.64.0.2"]), ("Stopped", [])] {
+      let app = try status(shared.replacingOccurrences(of: "Running", with: state))
+      let result = try json(RoutePlan(networks: [work], native: app, local: lan, daemons: []))
+      precondition(result["reserved"] as! [String] == reserved)
+    }
+    // One failed poll keeps the Primary. Signing out or repeated failure clears it.
+    let account = try status(#"{"BackendState":"Running","CurrentTailnet":{"Name":"home"}}"#)
+    let signedOut = try status(#"{"BackendState":"NeedsLogin"}"#)
+    var snapshot = PrimarySnapshot()
+    snapshot.observe(account)
+    snapshot.observe(nil)
+    snapshot.observe(nil)
+    precondition(snapshot.status?.connected == true)
+    snapshot.observe(nil)
+    precondition(snapshot.status == nil)
+    snapshot.observe(account)
+    snapshot.observe(signedOut)
+    precondition(snapshot.status == nil)
     // Without subnets the payload must not change when a daemon restarts.
     let plain = RoutePlan.Network(id: "p", port: 1, peers: ["a.home.ts.net": "100.64.0.3"], subnets: [])
     precondition(
