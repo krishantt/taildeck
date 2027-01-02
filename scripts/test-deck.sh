@@ -10,7 +10,11 @@ cat > "$dir/tailscale" <<'X'
 #!/bin/bash
 folder=$CFFIXED_USER_HOME
 case "${1:-}" in --socket=*) folder=$(dirname "${1#--socket=}"); shift ;; esac
-if [[ ${1:-} == status ]]; then cat "$folder/status.json"; fi
+case "${1:-}" in
+  status) cat "$folder/status.json" ;;
+  debug) cat "$folder/prefs.json" ;;
+  set) echo "$2" >> "$folder/set.log"; [[ ! -e $folder/refuse ]] ;;
+esac
 X
 # The command line must read like the real daemon's, because Deck finds leftovers by it.
 cat > "$dir/tailscaled" <<'X'

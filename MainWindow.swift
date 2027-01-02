@@ -273,6 +273,41 @@ private struct Page<Header: View, Content: View>: View {
   }
 }
 
+// Sends this Mac's internet traffic through a device on the Primary.
+private struct ExitNodeCard: View {
+  @ObservedObject var deck: Deck
+  private static let missing = "missing"
+  var body: some View {
+    let nodes = deck.primary?.exitNodes ?? []
+    let using = deck.primary?.ExitNodeStatus != nil
+    let current = deck.exitNode
+    if using || !nodes.isEmpty {
+      Card(title: "Exit node") {
+        Picker(
+          "Send internet traffic through",
+          selection: Binding(
+            get: { using ? current?.ip ?? Self.missing : "" }, set: { deck.setExitNode($0) })
+        ) {
+          Text("None").tag("")
+          if using && current == nil { Text("Unavailable device").tag(Self.missing) }
+          ForEach(nodes, id: \.ip) { node in
+            Text(node.address + (node.device.Online == true ? "" : " (offline)")).tag(node.ip)
+          }
+        }
+        if using, current?.online != true {
+          Text("This exit node is offline. Internet access may stop until it returns or you choose None.")
+            .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        if using, let lan = deck.lanAccess {
+          Toggle(isOn: Binding(get: { lan }, set: { deck.setLANAccess($0) })) {
+            Text("Allow local network access").frame(maxWidth: .infinity, alignment: .leading)
+          }.toggleStyle(.switch)
+        }
+      }.disabled(deck.changing)
+    }
+  }
+}
+
 private struct NetworkPage: View {
   @ObservedObject var deck: Deck
   let id: UUID?
@@ -322,6 +357,7 @@ private struct NetworkPage: View {
           }
         }
       }
+      if id == nil, deck.online { ExitNodeCard(deck: deck) }
       if let mac = deck.thisMac(id) {
         Card(title: "This Mac") {
           if let name = mac.name { AddressRow("Full name", name) }

@@ -14,18 +14,23 @@ struct TailscaleStatus: Decodable {
     let OS: String?
     let LastSeen: String?
     let KeyExpiry: String?
+    let ExitNode: Bool?
+    let ExitNodeOption: Bool?
     var name: String? {
       let name = (DNSName ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
       return name.isEmpty ? nil : name
     }
   }
+  // Present while an exit node is selected, even one that left the network.
+  struct ExitStatus: Decodable { let Online: Bool? }
   let BackendState: String
   let AuthURL: String?
   let CurrentTailnet: Network?
   let Peer: [String: Device]?
   let own: Device?
+  let ExitNodeStatus: ExitStatus?
   private enum CodingKeys: String, CodingKey {
-    case BackendState, AuthURL, CurrentTailnet, Peer
+    case BackendState, AuthURL, CurrentTailnet, Peer, ExitNodeStatus
     case own = "Self"
   }
 
@@ -43,6 +48,12 @@ struct TailscaleStatus: Decodable {
       guard let address = name ?? ip else { return nil }
       return (address, ip, device)
     }.sorted { $0.address < $1.address }
+  }
+  var exitNodes: [(address: String, ip: String, device: Device)] {
+    devices.compactMap { node in
+      guard node.device.ExitNodeOption == true || node.device.ExitNode == true else { return nil }
+      return node.ip.map { (node.address, $0, node.device) }
+    }
   }
   var subnets: [String] {
     Set((Peer ?? [:]).values.flatMap { $0.PrimaryRoutes ?? [] }).filter { Subnet($0) != nil }.sorted()
@@ -88,6 +99,12 @@ struct TailscaleClient: Hashable {
   func status() -> TailscaleStatus? {
     guard FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
     return try? JSONDecoder().decode(TailscaleStatus.self, from: run(["status", "--json"]).output)
+  }
+  // Whether the local network stays reachable while an exit node is in use.
+  func lanAccess() -> Bool? {
+    struct Prefs: Decodable { let ExitNodeAllowLANAccess: Bool }
+    return (try? JSONDecoder().decode(Prefs.self, from: run(["debug", "prefs"]).output))?
+      .ExitNodeAllowLANAccess
   }
   @discardableResult func succeeds(_ args: [String]) -> Bool { run(args).succeeded }
   func ping(_ ip: String) -> String {

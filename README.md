@@ -59,7 +59,7 @@ TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overl
 | Supported | Outside the current scope |
 | --- | --- |
 | TCP and UDP services using full names, short names (for private suffixes), or direct peer IPs | Inbound listeners, multicast and ICMP |
-| Private IPv4 subnets advertised by a managed network, when you turn them on | Public, IPv6 and default (exit node) routes |
+| Private IPv4 subnets advertised by a managed network, when you turn them on | Public and IPv6 routes, and exit nodes on managed networks |
 | macOS system DNS and search domains | Short names for public-looking custom domains and apps that bypass system DNS |
 | Full peer names such as `nas.home.ts.net`, `db.work.internal` and `git.vpn.example.org` | Direct IP routing to a managed device whose IP is also used on another connected network |
 
@@ -70,6 +70,12 @@ A subnet router lets a tailnet reach private addresses that are not Tailscale de
 TailDeck lists the private IPv4 ranges the network advertises. It skips a range that overlaps your local network, one that another active network also offers, or one another VPN already routes, and shows why. Names that public DNS resolves to an address in the range work too. TailDeck does not configure the network’s private DNS servers.
 
 If you previously ran `tailscale set --accept-routes` against a profile, TailDeck leaves that preference alone until you use the switch.
+
+### Exit nodes
+
+Select the **Primary** network and pick a device under **Exit node** to send this Mac’s internet traffic through it. **Allow local network access** keeps printers and other nearby devices reachable. TailDeck changes these settings in the official Tailscale app, follows changes you make there and never picks an exit node for you. If the exit node goes offline, TailDeck shows a warning and leaves your choice in place.
+
+Exit nodes on TailDeck-managed networks are not supported.
 
 ### UDP for managed profiles
 

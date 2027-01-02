@@ -4,9 +4,9 @@
 
 ## Next priority — use an exit node
 
-Offer one **Exit Node** picker with **None**, available nodes grouped by network and **Allow LAN Access**. Show the active selection and any connectivity failure. Never select a node automatically. Advertising the Mac as an exit node is a separate feature.
+The Primary has an exit node picker that changes the official app’s settings. Managed profiles do not. Never select a node automatically. Advertising the Mac as an exit node is a separate feature.
 
-1. **Native primary.** Read available and selected exit nodes from the official Tailscale client. Change only exit-node preferences, refresh the displayed state and handle changes made in the official app.
+1. **Verify the Primary picker.** It is tested against a stand-in only. Try it with the official app: switching, LAN access, an exit node going offline, and managed networks staying reachable meanwhile.
 2. **Managed profiles.** Prototype on a disposable Mac. Selecting an exit node inside a userspace daemon only affects traffic sent to that daemon. System-wide routing must preserve access to other tailnets and keep the daemon’s own transport outside the tunnel.
 3. **Decide failure behavior before shipping.** Specify what happens to internet traffic if the selected node disappears. Make any fallback explicit. Verify public IPv4, IPv6, DNS, LAN access and simultaneous peer access before and after switching, sleep, crashes, disconnect and uninstall.
 

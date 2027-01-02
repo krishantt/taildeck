@@ -121,6 +121,10 @@ import Foundation
     for host in ["-oProxyCommand=x.ts.net", "a b.ts.net", "nas.ts.net/x", "me@nas.ts.net", ""] {
       precondition(serviceURL("ssh", host) == nil)
     }
+    let exits = try decode(
+      #"{"BackendState":"Running","CurrentTailnet":{"Name":"h","MagicDNSEnabled":true},"ExitNodeStatus":{"Online":true},"Peer":{"1":{"DNSName":"nl.h.ts.net.","TailscaleIPs":["100.64.0.5"],"ExitNodeOption":true,"ExitNode":true},"2":{"DNSName":"nas.h.ts.net.","TailscaleIPs":["100.64.0.6"]}}}"#)
+    precondition(exits.exitNodes.map(\.ip) == ["100.64.0.5"] && exits.ExitNodeStatus?.Online == true)
+    precondition(p.exitNodes.isEmpty && p.ExitNodeStatus == nil)
     let relay = "pong from nas (100.64.0.1) via DERP(sin) in 201ms"
     precondition(TailscaleClient.pingSummary(relay) == "Relay · 201ms")
     precondition(

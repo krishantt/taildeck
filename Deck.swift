@@ -152,6 +152,7 @@ final class Deck: ObservableObject {
   @Published private var primarySnapshot = PrimarySnapshot()
   var primary: TailscaleStatus? { primarySnapshot.status }
   @Published var changing = false
+  @Published private(set) var lanAccess: Bool?
   @Published var checked = false
   var request = 0
   var checking = false
@@ -175,12 +176,22 @@ final class Deck: ObservableObject {
     profile(id)?.title ?? primary?.CurrentTailnet?.Name ?? "Tailscale"
   }
   func status(_ id: UUID?) -> String {
-    guard let p = profile(id) else { return connectionLabel(primary?.BackendState ?? "") }
+    guard let p = profile(id) else {
+      let label = connectionLabel(primary?.BackendState ?? "")
+      guard online, primary?.ExitNodeStatus != nil else { return label }
+      return label + " · Exit node " + (exitNode?.online == true ? "on" : "offline")
+    }
     let life = sessions[p.id]?.lifecycle
     return matchesPrimary(p)
       ? "Same as Primary"
       : life?.health.stale == true ? "Status out of date"
       : life?.connected == true && !ready ? "Starting routing" : life?.state.label ?? "Off"
+  }
+  // The exit node in use, if the network still has it.
+  var exitNode: (name: String, ip: String, online: Bool)? {
+    primary?.exitNodes.first { $0.device.ExitNode == true }.map {
+      ($0.address, $0.ip, $0.device.Online == true && primary?.ExitNodeStatus?.Online != false)
+    }
   }
   func devices(_ id: UUID?) -> [Endpoint] {
     guard let id else {
@@ -220,9 +231,14 @@ final class Deck: ObservableObject {
       stopAll()
     }
   }
-  func checkNative(_ desired: Bool? = nil) {
+  // An empty address stops using an exit node.
+  func setExitNode(_ ip: String) { checkNative(set: ["set", "--exit-node=" + ip]) }
+  func setLANAccess(_ on: Bool) {
+    checkNative(set: ["set", "--exit-node-allow-lan-access=\(on)"])
+  }
+  func checkNative(_ desired: Bool? = nil, set: [String]? = nil) {
     guard !changing else { return }
-    let command = desired.flatMap { primary?.command($0) }
+    let command = set ?? desired.flatMap { primary?.command($0) }
     if desired != nil && command == nil { return }
     if command == nil && checking { return }
     changing = command != nil
@@ -230,8 +246,9 @@ final class Deck: ObservableObject {
     let token = request
     checking = true
     DispatchQueue.global().async {
-      if let command { TailscaleClient.native.succeeds(command) }
+      let accepted = command.map { TailscaleClient.native.succeeds($0) } ?? true
       let result = TailscaleClient.native.status()
+      let lan = result?.ExitNodeStatus == nil ? nil : TailscaleClient.native.lanAccess()
       DispatchQueue.main.async {
         guard token == self.request else { return }
         let firstCheck = !self.checked
@@ -239,6 +256,7 @@ final class Deck: ObservableObject {
         self.changing = false
         self.checked = true
         self.primarySnapshot.observe(result)
+        if self.lanAccess != lan { self.lanAccess = lan }
         self.sync()
         if let suffix = self.suffix, !suffix.isEmpty {
           for profile in self.profiles
@@ -253,6 +271,9 @@ final class Deck: ObservableObject {
         }
         if let desired, self.primary?.connected != desired {
           self.error = "Check the connection in Tailscale."
+        }
+        if set != nil, !accepted {
+          self.error = "Tailscale didn’t accept the exit node change. Check it in the Tailscale app."
         }
       }
     }

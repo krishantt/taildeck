@@ -76,6 +76,37 @@ import Foundation
     try report(nil, nil)
     wait("notices the official app is gone") { deck.primary == nil }
 
+    // Exit nodes belong to the official app, so only its settings may change.
+    let exit = network("home.ts.net", ["nl": "100.64.0.5"]).replacingOccurrences(
+      of: #""Online":true"#, with: #""Online":true,"ExitNodeOption":true"#)
+    try report(nil, exit)
+    wait("offers the exit node") { deck.primary?.exitNodes.count == 1 }
+    precondition(deck.exitNode == nil && deck.lanAccess == nil && deck.status(nil) == "Connected")
+    try #"{"ExitNodeAllowLANAccess":true}"#.write(
+      to: home.appendingPathComponent("prefs.json"), atomically: true, encoding: .utf8)
+    wait("is ready for a change") { !deck.changing }
+    deck.setExitNode("100.64.0.5")
+    try report(
+      nil,
+      exit.replacingOccurrences(of: #""ExitNodeOption":true"#, with: #""ExitNodeOption":true,"ExitNode":true"#)
+        .replacingOccurrences(of: #""Peer""#, with: #""ExitNodeStatus":{"Online":true},"Peer""#))
+    wait("uses the exit node") { deck.exitNode?.online == true && deck.lanAccess == true }
+    precondition(deck.status(nil) == "Connected · Exit node on")
+    wait("is ready for a change") { !deck.changing }
+    deck.setLANAccess(false)
+    wait("is ready for a change") { !deck.changing }
+    deck.setExitNode("")
+    wait("is ready for a change") { !deck.changing }
+    let sent = try String(contentsOf: home.appendingPathComponent("set.log"), encoding: .utf8)
+    precondition(
+      sent == "--exit-node=100.64.0.5\n--exit-node-allow-lan-access=false\n--exit-node=\n", sent)
+    precondition(!deck.error.contains("exit node"))
+    try Data().write(to: home.appendingPathComponent("refuse"))
+    deck.setExitNode("100.64.0.5")
+    wait("reports a refused change") { deck.error.contains("exit node") }
+    try report(nil, nil)
+    wait("forgets the exit node") { deck.primary == nil && deck.lanAccess == nil }
+
     deck.toggle(profile(work), true)
     wait("takes the network back") { connected(work) }
     let last = deck.sessions[work]!.daemon!
