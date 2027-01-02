@@ -107,12 +107,12 @@ import Foundation
     precondition(magicName("NAS.Home.TS.NET.", suffix: "home.ts.net") == "nas.home.ts.net")
     precondition(magicName("evilhome.ts.net", suffix: "home.ts.net") == nil)
     precondition(magicName("nas", suffix: nil) == nil)
-    precondition(p.peerIP("nas.home.ts.net") == "100.64.0.1")
+    precondition(p.devices.first?.ip == "100.64.0.1")
     let up = fixture.replacingOccurrences(of: #""TailscaleIPs""#, with: #""Online":true,"TailscaleIPs""#)
     let reachable = try decode(up)
     let stopped = try decode(up.replacingOccurrences(of: "Running", with: "Stopped"))
-    precondition(reachable.peerOnline("nas.home.ts.net") && !p.peerOnline("nas.home.ts.net"))
-    precondition(!stopped.peerOnline("nas.home.ts.net"))
+    precondition(reachable.devices.first?.online == true && p.devices.first?.online == false)
+    precondition(stopped.devices.isEmpty)
     let relay = "pong from nas (100.64.0.1) via DERP(sin) in 201ms"
     precondition(TailscaleClient.pingSummary(relay) == "Relay · 201ms")
     precondition(

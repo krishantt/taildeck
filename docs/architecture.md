@@ -4,7 +4,7 @@ This describes the macOS package shipped in [v0.5.3](https://github.com/krishant
 
 ## Who owns each connection?
 
-The menu app can reuse the signed-in account in the official Tailscale app. [TailscaleClient.swift](../TailscaleClient.swift) runs the command line for both the official app and managed daemons. The official app owns that network’s routes. A managed profile matching the primary suffix stays visible but cannot start a duplicate connection.
+The app can reuse the signed-in account in the official Tailscale app. [TailscaleClient.swift](../TailscaleClient.swift) runs the command line for both the official app and managed daemons. The official app owns that network’s routes. A managed profile matching the primary suffix stays visible but cannot start a duplicate connection.
 
 For each managed profile, [Taildeck.swift](../Taildeck.swift) starts a userspace Tailscale daemon with its own state directory, Unix socket and loopback SOCKS5 listener. Each profile registers a separate device on its network. Profiles and reconnect preferences live in UserDefaults. Sign-in state lives under `~/.taildeck/<profile UUID>/`. Removing a profile leaves that state and the remote registration intact.
 
@@ -26,6 +26,7 @@ Suppose two networks both assign `100.64.0.7` to a NAS. Use the full name to cho
 
 - [RoutePlan.swift](../RoutePlan.swift) turns one snapshot of the connected networks into the routes to install and a reason for each one skipped. It resolves every conflict between networks; the [router](../router/table.go) applies the result as one swap.
 - [ProfileLifecycle.swift](../ProfileLifecycle.swift) turns each status poll into a profile’s state and the next actions, such as starting a login or opening a sign-in page. `Deck` in [Taildeck.swift](../Taildeck.swift) owns the processes and carries this out.
+- [MainWindow.swift](../MainWindow.swift) is the window: networks and devices in the sidebar, settings and device checks beside it. The menu bar panel in [Taildeck.swift](../Taildeck.swift) only switches networks and copies names. Both read the same `Deck`.
 - [DeviceCheck.swift](../DeviceCheck.swift) tests a device. It asks the managed daemon about a port, because the router accepts connections before it reaches the device. Tools such as `nc -z` always succeed through TailDeck for the same reason.
 - [helper/routes.go](../helper/routes.go) owns the Mac’s routes for a session, retries refused ones and reports the reason back to the app.
 - [route/request.go](../route/request.go) defines and validates the router’s request. The helper runs that validation itself, as root.

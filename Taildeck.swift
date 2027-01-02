@@ -106,7 +106,27 @@ final class Session {
     if let daemon, daemon.isRunning { daemon.terminate() }
   }
 }
+// What the window shows. A nil network is the Primary.
+enum Selection: Hashable {
+  case network(UUID?)
+  case device(UUID?, String)
+  var network: UUID? {
+    switch self {
+    case .network(let id), .device(let id, _): return id
+    }
+  }
+}
+struct Endpoint: Hashable {
+  let network: UUID?
+  let address: String
+  let ip: String
+  let online: Bool
+  let client: TailscaleClient
+  var managed: Bool { client.socket != nil }
+  var name: String { address == ip ? ip : address.components(separatedBy: ".").first ?? address }
+}
 final class Deck: ObservableObject {
+  @Published var selection: Selection?
   @Published var profiles =
     (try? JSONDecoder().decode(
       [Profile].self,
@@ -147,6 +167,44 @@ final class Deck: ObservableObject {
     return saved[profile.id] == suffix
   }
   var online: Bool { primary?.connected == true }
+  var networks: [UUID?] { (primary == nil ? [] : [nil]) + profiles.map(\.id) }
+  func profile(_ id: UUID?) -> Profile? { profiles.first { $0.id == id } }
+  func title(_ id: UUID?) -> String {
+    profile(id)?.title ?? primary?.CurrentTailnet?.Name ?? "Tailscale"
+  }
+  func status(_ id: UUID?) -> String {
+    guard let p = profile(id) else { return connectionLabel(primary?.BackendState ?? "") }
+    let life = sessions[p.id]?.lifecycle
+    return matchesPrimary(p)
+      ? "Same as Primary"
+      : life?.health.stale == true ? "Status out of date"
+      : life?.connected == true && !ready ? "Starting routing" : life?.state.label ?? "Off"
+  }
+  func devices(_ id: UUID?) -> [Endpoint] {
+    guard let id else {
+      return (primary?.devices ?? []).compactMap { device in
+        device.ip.map {
+          Endpoint(
+            network: nil, address: device.address, ip: $0, online: device.online, client: .native)
+        }
+      }
+    }
+    guard let s = sessions[id], s.lifecycle.connected else { return [] }
+    return s.lifecycle.peers.sorted { $0.key < $1.key }.map { name, ip in
+      Endpoint(
+        network: id, address: name, ip: ip,
+        online: s.lifecycle.healthy && s.lifecycle.onlinePeers.contains(name), client: s.client)
+    }
+  }
+  var hasNotices: Bool { !error.isEmpty || !routingError.isEmpty || conflicts.filteredSearch }
+  func setAll(_ on: Bool) {
+    if primary != nil { checkNative(on) }
+    if on {
+      extras.filter { !matchesPrimary($0) }.forEach { toggle($0, true) }
+    } else {
+      stopAll()
+    }
+  }
   func checkNative(_ desired: Bool? = nil) {
     guard !changing else { return }
     let command = desired.flatMap { primary?.command($0) }
@@ -294,6 +352,7 @@ final class Deck: ObservableObject {
     let profile = Profile(
       name: nextAlias(profiles.map(\.name)), server: server, customName: normalizedName(customName))
     profiles.append(profile)
+    selection = .network(profile.id)
     toggle(profile, true, opensBrowser: true)
   }
   func toggle(_ profile: Profile, _ on: Bool, opensBrowser: Bool = false) {
@@ -443,14 +502,16 @@ private struct DeckButtonStyle: ButtonStyle {
   }
 }
 
+@discardableResult func copyToPasteboard(_ text: String) -> Bool {
+  NSPasteboard.general.clearContents()
+  return NSPasteboard.general.setString(text, forType: .string)
+}
 struct CopyAddress: View {
   let address: String
   @ViewState var token: UUID?
   var body: some View {
     Button {
-      let board = NSPasteboard.general
-      board.clearContents()
-      if board.setString(address, forType: .string) { token = UUID() }
+      if copyToPasteboard(address) { token = UUID() }
     } label: {
       Image(systemName: token == nil ? "doc.on.doc" : "checkmark").frame(
         width: actionSize, height: actionSize
@@ -466,430 +527,189 @@ struct CopyAddress: View {
       }
   }
 }
-struct Endpoint {
-  let network: String
-  let address: String
-  let ip: String
-  let client: TailscaleClient
-  var managed: Bool { client.socket != nil }
-}
-struct DevicePage: View {
-  let device: Endpoint
-  let active: Bool
-  let blocked: Bool
-  let addressIssue: String?
-  @ViewState var port = ""
-  let back: () -> Void
-  @ViewState var running = false
-  @ViewState var result = ""
+
+struct StatusDot: View {
+  let color: Color
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Button(action: back) {
-        Label("TailDeck", systemImage: "chevron.left").frame(height: actionSize)
-      }.buttonStyle(.plain)
-        .foregroundStyle(.tint)
-      Text(device.address.components(separatedBy: ".").first ?? device.address).font(.title2.bold())
-      Text(device.network).foregroundStyle(.secondary)
-      Divider()
-      HStack {
-        Text(device.address).textSelection(.enabled)
-        Spacer()
-        CopyAddress(address: device.address)
+    Circle().fill(color).frame(width: 8, height: 8).accessibilityHidden(true)
+  }
+}
+struct NetworkDot: View {
+  @ObservedObject var deck: Deck
+  let id: UUID?
+  var body: some View {
+    let life = id.flatMap { deck.sessions[$0]?.lifecycle }
+    let on = id == nil ? deck.online : life != nil
+    StatusDot(color: !on ? .secondary : id == nil || life?.healthy == true ? .green : .orange)
+  }
+}
+struct NetworkToggle: View {
+  @ObservedObject var deck: Deck
+  let id: UUID?
+  var body: some View {
+    Group {
+      if let p = deck.profile(id) {
+        Toggle(
+          p.title,
+          isOn: Binding(get: { deck.sessions[p.id] != nil }, set: { deck.toggle(p, $0) })
+        ).disabled(deck.matchesPrimary(p))
+      } else {
+        Toggle("Primary", isOn: Binding(get: { deck.online }, set: { deck.checkNative($0) }))
+          .disabled(deck.changing || deck.primary?.BackendState == "Starting")
       }
-      if device.address != device.ip {
-        HStack {
-          Text(device.ip).monospacedDigit()
-          Spacer()
-          CopyAddress(address: device.ip)
-        }
-      }
-      if let addressIssue {
-        Text(addressIssue + ". Use the full name instead of the IP address.")
-          .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-      }
-      Divider()
-      if blocked {
-        Text("Duplicate full name. TailDeck has disabled this route.").foregroundStyle(.orange)
-      }
-      HStack {
-        TextField("TCP port (optional)", text: $port).frame(width: 150)
-          .disabled(running || blocked)
-        Spacer()
-        Button("Test connectivity") {
-          let service = UInt16(port)
-          running = true
-          result = ""
-          DispatchQueue.global().async {
-            let lines = DeviceCheck(
-              address: device.address, ip: device.ip, client: device.client, blocked: blocked
-            ).run(port: service)
-            DispatchQueue.main.async { [lines] in
-              running = false
-              result = lines.joined(separator: "\n")
-            }
-          }
-        }.disabled(running || !active || (!port.isEmpty && (UInt16(port) ?? 0) == 0))
-      }
-      if !active {
-        Text("Disconnected").foregroundStyle(.secondary)
-      } else if running {
-        ProgressView().controlSize(.small)
-      } else if !result.isEmpty {
-        Text(result).monospacedDigit().lineSpacing(5)
-      }
-    }.padding(20).frame(width: 420)
+    }.labelsHidden().toggleStyle(.switch)
+  }
+}
+struct AllToggle: View {
+  @ObservedObject var deck: Deck
+  var body: some View {
+    Toggle("All", isOn: Binding(get: { deck.allOn }, set: { deck.setAll($0) }))
+      .toggleStyle(.switch).disabled(!deck.checked || deck.changing)
+  }
+}
+struct Notices: View {
+  @ObservedObject var deck: Deck
+  var body: some View {
+    if !deck.error.isEmpty { notice(deck.error) }
+    if !deck.routingError.isEmpty {
+      notice(deck.routingError)
+      Button("Retry routing") { deck.tunnel.retry() }
+    }
+    if deck.conflicts.filteredSearch {
+      notice("Duplicate device names. Use full names for the marked devices.")
+    }
+  }
+  func notice(_ text: String) -> some View {
+    Label(text, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
   }
 }
 
+// The menu bar panel: switch networks and copy names. Everything else is in the window.
 struct Panel: View {
   @ObservedObject var deck: Deck
-  @ViewState var adding = false
-  @ViewState var value = ""
-  @ViewState var customName = ""
-  @ViewState var expanded: UUID?
-  @ViewState var selected: Endpoint?
-  @ViewState var revoke: UUID?
-  @ViewState var review: UUID?
-  @ViewState var remove: Profile?
-  var server: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
-  @ViewState var showPrimary = false
-  @ViewBuilder var primaryRow: some View {
-    HStack(spacing: 12) {
-      Button {
-        showPrimary.toggle()
-      } label: {
-        HStack(spacing: 10) {
-          Image(systemName: showPrimary ? "chevron.down" : "chevron.right").font(.caption)
-            .frame(width: 12)
-          Circle().fill(deck.online ? Color.green : Color.secondary).frame(
-            width: 9, height: 9)
-          VStack(alignment: .leading, spacing: 3) {
-            Text(deck.primary?.CurrentTailnet?.Name ?? "Tailscale").font(
-              .body.weight(.medium)
-            ).lineLimit(1)
-            Text("Primary").font(.callout).foregroundStyle(.secondary)
-          }
-          Spacer()
-        }.contentShape(Rectangle())
-      }.buttonStyle(.plain)
-      Toggle("Primary", isOn: Binding(get: { deck.online }, set: { deck.checkNative($0) }))
-        .labelsHidden().toggleStyle(.switch).disabled(
-          deck.changing || deck.primary?.BackendState == "Starting")
-    }
-    if showPrimary {
-      ForEach(deck.primary?.addresses ?? [], id: \.self) { address in
-        if let ip = deck.primary?.peerIP(address) {
-          deviceRow(
-            Endpoint(
-              network: deck.primary?.CurrentTailnet?.Name ?? "Primary", address: address,
-              ip: ip, client: .native),
-            online: deck.primary?.peerOnline(address) == true
-          ).padding(.leading, 30)
-        }
-      }
-    }
+  @Environment(\.openWindow) private var openWindow
+  @Environment(\.dismiss) private var dismiss
+  @ViewState private var expanded: Set<UUID?> = []
+  private func open(_ selection: Selection? = nil) {
+    if let selection { deck.selection = selection }
+    dismiss()
+    openWindow(id: mainWindowID)
+    NSApp.activate(ignoringOtherApps: true)
   }
-  var listHeight: CGFloat {
-    let devices = showPrimary ? (deck.primary?.addresses.count ?? 0) : 0
-    let rows = (deck.primary == nil ? 0 : 52) + deck.extras.count * 56 + devices * 48
-    return CGFloat(min(390, rows + (expanded == nil ? 0 : 220)))
-  }
-  func deviceRow(_ endpoint: Endpoint, online: Bool) -> some View {
-    HStack {
-      Button {
-        selected = endpoint
-      } label: {
-        HStack {
-          Circle().fill(online ? Color.green : Color.secondary).frame(width: 7, height: 7)
-            .accessibilityLabel(online ? "Online" : "Offline")
-          if deck.conflicts.ambiguous.contains(endpoint.address.lowercased()) {
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-          }
-          Text(endpoint.address).lineLimit(1).truncationMode(.middle)
-          Spacer()
-          Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-        }.contentShape(Rectangle())
-      }.buttonStyle(.plain)
-      CopyAddress(address: endpoint.address)
-    }
-  }
-  func active(_ endpoint: Endpoint) -> Bool {
-    if let socket = endpoint.client.socket {
-      return deck.sessions.values.contains {
-        $0.socket == socket && $0.lifecycle.connected
-          && $0.lifecycle.peers.values.contains(endpoint.ip)
-      }
-    }
-    return deck.online && deck.primary?.peerIP(endpoint.address) == endpoint.ip
+  private var listHeight: CGFloat {
+    let devices = deck.networks.filter(expanded.contains).reduce(0) { $0 + deck.devices($1).count }
+    return CGFloat(min(390, deck.networks.count * 56 + devices * 40))
   }
   var body: some View {
-    if let selected {
-      DevicePage(device: selected, active: active(selected), blocked: selected.managed && deck.conflicts.blocked.contains(selected.address), addressIssue: selected.managed && active(selected) ? deck.issue(selected.ip) : nil) { self.selected = nil }
-    } else {
-      list
-    }
-  }
-  var list: some View {
-
     VStack(alignment: .leading, spacing: 16) {
-      HStack {
-        HStack(spacing: 7) {
-          Image(systemName: MenuIcon.symbol)
-            .font(.system(size: 20, weight: .medium))
-            .foregroundStyle(
-              Color.primary
-            )
-            .accessibilityHidden(true)
-          Text("TailDeck").font(.title2.weight(.semibold))
-        }
+      HStack(spacing: 7) {
+        Image(systemName: MenuIcon.symbol).font(.system(size: 20, weight: .medium))
+          .accessibilityHidden(true)
+        Text("TailDeck").font(.title2.weight(.semibold))
         Spacer()
-        if deck.hasRows {
-          Toggle(
-            "All",
-            isOn: Binding(
-              get: { deck.allOn },
-              set: { on in
-                if deck.primary != nil { deck.checkNative(on) }
-                if on {
-                  deck.extras.filter { !deck.matchesPrimary($0) }.forEach {
-                    deck.toggle($0, true)
-                  }
-                } else {
-                  deck.stopAll()
-                }
-              })
-          ).toggleStyle(.switch).disabled(!deck.checked || deck.changing)
-        }
+        if deck.hasRows { AllToggle(deck: deck) }
       }
       Divider()
-      if !deck.error.isEmpty {
-        Text(deck.error).foregroundStyle(.orange).font(.callout).fixedSize(
-          horizontal: false, vertical: true)
-      }
-      if !deck.routingError.isEmpty {
-        Text(deck.routingError).foregroundStyle(.orange).font(.callout).fixedSize(
-          horizontal: false, vertical: true)
-        Button("Retry routing") { deck.tunnel.retry() }
-      }
-      if deck.conflicts.filteredSearch {
-        Text("Duplicate device names. Use full names for the marked devices.")
-          .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-      }
-      if let revoke, let p = deck.extras.first(where: { $0.id == revoke }),
-        let domain = p.trustedSuffix {
-        Text("Forget DNS trust for \(p.title)?").font(.headline)
-        Text("Disconnect this profile and require approval for \(domain) next time. Other profiles and the Mac helper’s approval stay unchanged.")
-          .fixedSize(horizontal: false, vertical: true)
-        HStack {
-          Spacer()
-          Button("Cancel") { self.revoke = nil }
-          Button("Forget trust", role: .destructive) {
-            deck.toggle(p, false)
-            if let i = deck.profiles.firstIndex(where: { $0.id == p.id }) {
-              deck.profiles[i].trustedSuffix = nil
+      Notices(deck: deck)
+      if !deck.checked {
+        ProgressView().controlSize(.small)
+      } else if deck.hasRows {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 8) {
+            ForEach(deck.networks, id: \.self) { id in
+              row(id)
+              if expanded.contains(id) {
+                ForEach(deck.devices(id), id: \.self) { deviceRow($0).padding(.leading, 30) }
+              }
             }
-            self.revoke = nil
           }
-        }
-      } else if let review, let p = deck.extras.first(where: { $0.id == review }),
-        let domain = deck.sessions[review]?.lifecycle.pendingSuffix
-      {
-        Text("Trust DNS for \(p.title)?").font(.headline)
-        Text(verbatim: p.server.isEmpty ? "Tailscale" : p.server).font(.callout).foregroundStyle(
-          .secondary)
-        Text(verbatim: domain).font(.body.monospaced()).textSelection(.enabled).fixedSize(
-          horizontal: false, vertical: true)
-        Text(
-          "This network can redirect matching device names on this Mac. Only trust a domain you recognize. First approval may require a Mac administrator."
-        ).font(.callout).fixedSize(horizontal: false, vertical: true)
-        HStack {
-          Button("Disconnect") {
-            deck.toggle(p, false)
-            self.review = nil
-          }
-          Spacer()
-          Button("Cancel") { self.review = nil }
-          Button("Trust") { deck.trust(p, domain: domain) }
-        }.disabled(deck.approving)
-      } else if let pending = remove {
-        Text("Delete \(pending.title) from TailDeck?").font(.headline)
-        Text(
-          "This disconnects the profile. Its local sign-in files and remote device registration remain."
-        ).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        HStack {
-          Spacer()
-          Button("Cancel") { remove = nil }
-          Button("Delete", role: .destructive) {
-            deck.toggle(pending, false)
-            deck.profiles.removeAll { $0.id == pending.id }
-            expanded = nil
-            remove = nil
-          }
-        }
-      } else if adding {
-        Text("Custom server").font(.headline)
-        TextField("Tailnet name (optional)", text: $customName).textFieldStyle(.roundedBorder)
-        TextField("https://headscale.example.com", text: $value).textFieldStyle(.roundedBorder)
-        HStack {
-          Spacer()
-          Button("Cancel") { adding = false }
-          Button("Sign in") {
-            deck.add(server: server, customName: customName)
-            adding = false
-          }.keyboardShortcut(.defaultAction).disabled(!validControlURL(server))
-        }
-      } else {
-        if deck.checked && deck.hasRows {
-          ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-              if deck.primary != nil { primaryRow }
-              ForEach(deck.extras) { p in row(p) }
-            }.padding(.vertical, 3)
-          }.frame(height: listHeight)
-        } else if !deck.checked {
-          ProgressView().controlSize(.small)
-        }
+        }.frame(height: listHeight)
+        Divider()
       }
-      if !adding && remove == nil && revoke == nil
-        && !deck.extras.contains(where: {
-          $0.id == review && deck.sessions[$0.id]?.lifecycle.pendingSuffix != nil
-        })
-      {
-        if deck.hasRows { Divider() }
-        HStack {
-          HStack(spacing: 0) {
-            Button {
-              deck.add()
-            } label: {
-              Label("Add tailnet", systemImage: "plus").padding(.horizontal, 12).frame(
-                height: actionSize
-              )
-              .contentShape(Rectangle())
-            }.help("Sign in with Tailscale")
-            Divider().frame(height: 18)
-            Button {
-              customName = ""
-              value = ""
-              adding = true
-            } label: {
-              Image(systemName: "chevron.down").font(.callout.weight(.semibold)).frame(
-                width: actionSize, height: actionSize
-              ).contentShape(Rectangle())
-            }.accessibilityLabel("Custom server").help("Use a custom control server")
-          }.font(.system(size: 14, weight: .medium)).buttonStyle(.plain).background(
-            .quaternary, in: RoundedRectangle(cornerRadius: 8))
-          Spacer()
-          Toggle(
-            "Open at Login", isOn: Binding(
-              get: { deck.loginItemEnabled }, set: { deck.setLoginItem($0) })
-          ).toggleStyle(.switch)
-          Button("Quit") {
-            deck.stopAll(preserveResume: true)
-            NSApp.terminate(nil)
-          }.keyboardShortcut("q")
-        }
+      HStack {
+        Button("Open TailDeck") { open() }
+        Spacer()
+        Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
       }
     }.font(.system(size: 15)).padding(20).frame(width: 420)
   }
-  @ViewBuilder func subnets(_ p: Profile, _ s: Session) -> some View {
-    let routes = s.lifecycle.subnets
-    Toggle(
-      isOn: Binding(get: { p.subnetRoutes == true }, set: { deck.setSubnetRoutes(p, $0) })
-    ) {
-      Text("Use subnet routes").frame(maxWidth: .infinity, alignment: .leading)
-    }.toggleStyle(.switch).controlSize(.small)
-      .help("Let apps on this Mac reach the private networks behind this tailnet")
-    if routes.isEmpty {
-      Text("No private subnets advertised").font(.callout).foregroundStyle(.secondary)
-    }
-    ForEach(routes, id: \.self) { route in
-      let issue = p.subnetRoutes == true ? deck.issue(route) : nil
-      HStack {
-        Text(route).monospacedDigit().textSelection(.enabled)
-        Spacer()
-        if let issue { Text("Skipped: " + issue).foregroundStyle(.orange) }
-      }.font(.callout).foregroundStyle(p.subnetRoutes == true ? .primary : .secondary)
-    }
-  }
-  @ViewBuilder func row(_ p: Profile) -> some View {
-    let s = deck.sessions[p.id]
-    let life = s?.lifecycle
+  private func row(_ id: UUID?) -> some View {
     HStack {
       Button {
-        expanded = expanded == p.id ? nil : p.id
+        expanded.formSymmetricDifference([id])
       } label: {
-        HStack {
-          Image(systemName: expanded == p.id ? "chevron.down" : "chevron.right").font(.caption)
-            .frame(width: 12)
-          Circle().fill(life == nil ? Color.secondary : life?.healthy == true ? .green : .orange)
-            .frame(width: 9, height: 9)
-          VStack(alignment: .leading) {
-            Text(p.title).font(.body.weight(.medium)).lineLimit(1)
-            Text(
-              deck.matchesPrimary(p)
-                ? "Same as Primary"
-                : life?.health.stale == true ? "Status out of date"
-                : life?.connected == true && !deck.ready ? "Starting routing" : life?.state.label ?? "Off"
-            )
-            .font(.callout).foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+          Image(systemName: expanded.contains(id) ? "chevron.down" : "chevron.right")
+            .font(.caption).frame(width: 12)
+          NetworkDot(deck: deck, id: id)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(deck.title(id)).fontWeight(.medium).lineLimit(1)
+            Text(id == nil ? "Primary · " + deck.status(id) : deck.status(id)).font(.callout)
+              .foregroundStyle(.secondary)
           }
           Spacer()
         }.contentShape(Rectangle())
       }.buttonStyle(.plain)
-      if life?.pendingSuffix != nil {
-        Button("Review DNS") { review = p.id }
-      } else if let url = life?.signInURL {
-        Button("Sign in") { NSWorkspace.shared.open(url) }
-      } else if life?.opensBrowser == true {
-        ProgressView().controlSize(.small)
-        Button("Sign in") {}.disabled(true)
+      if let life = id.flatMap({ deck.sessions[$0]?.lifecycle }) {
+        if life.pendingSuffix != nil {
+          Button("Review DNS") { open(.network(id)) }
+        } else if let url = life.signInURL {
+          Button("Sign in") { NSWorkspace.shared.open(url) }
+        }
       }
+      NetworkToggle(deck: deck, id: id)
+    }.frame(height: 48)
+  }
+  private func deviceRow(_ device: Endpoint) -> some View {
+    HStack {
       Button {
-        remove = p
+        open(.device(device.network, device.address))
       } label: {
-        Image(systemName: "trash").frame(width: actionSize, height: actionSize).contentShape(
-          Rectangle())
-      }.buttonStyle(.plain).foregroundStyle(.secondary).help("Delete tailnet").accessibilityLabel(
-        "Delete tailnet")
-      Toggle(p.title, isOn: Binding(get: { s != nil }, set: { deck.toggle(p, $0) })).labelsHidden()
-        .toggleStyle(.switch).disabled(deck.matchesPrimary(p))
-    }
-    if expanded == p.id {
-      VStack(alignment: .leading, spacing: 8) {
-        Text(p.server.isEmpty ? "Tailscale" : p.server).font(.caption).foregroundStyle(.secondary)
-        if let domain = p.trustedSuffix, !DNSTrust.builtIn(domain), !DNSTrust.legacy().contains(domain) {
-          HStack {
-            Text(domain).font(.callout).lineLimit(1)
-            Spacer()
-            Button("Forget trust") { revoke = p.id }
+        HStack {
+          StatusDot(color: device.online ? .green : .secondary)
+          if deck.conflicts.ambiguous.contains(device.address.lowercased()) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
           }
-        }
-        if let s {
-          if let last = s.lifecycle.health.lastSuccess {
-            Text("Last checked \(last.formatted(date: .abbreviated, time: .standard))")
-              .font(.caption).foregroundStyle(.secondary)
-          }
-          if s.lifecycle.connected { subnets(p, s) }
-          ForEach(s.lifecycle.peers.keys.sorted(), id: \.self) { name in
-            if let ip = s.lifecycle.peers[name] {
-              deviceRow(
-                Endpoint(network: p.title, address: name, ip: ip, client: s.client),
-                online: s.lifecycle.healthy && s.lifecycle.onlinePeers.contains(name))
-            }
-          }
-        }
-      }.padding(.leading, 20)
+          Text(device.address).lineLimit(1).truncationMode(.middle)
+          Spacer()
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain)
+        .accessibilityLabel(device.address + (device.online ? ", online" : ", offline"))
+      CopyAddress(address: device.address)
     }
   }
 }
-private enum MenuIcon {
+enum MenuIcon {
   static let symbol = "point.3.connected.trianglepath.dotted"
+}
+let mainWindowID = "main"
 
+final class AppDelegate: NSObject, NSApplicationDelegate {
+  // Stay in the menu bar when macOS opens the app at login.
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    let launch = NSAppleEventManager.shared().currentAppleEvent
+    guard launch?.eventID == kAEOpenApplication,
+      launch?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    else { return }
+    NSApp.windows.first { $0.identifier?.rawValue == mainWindowID }?.close()
+  }
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 @main struct Taildeck: App {
+  @NSApplicationDelegateAdaptor private var delegate: AppDelegate
   @StateObject var deck = Deck()
   var body: some Scene {
+    Window("TailDeck", id: mainWindowID) { MainWindow(deck: deck) }
+      .defaultSize(width: 860, height: 580)
+    Settings {
+      Form {
+        Toggle(
+          "Open at Login",
+          isOn: Binding(get: { deck.loginItemEnabled }, set: { deck.setLoginItem($0) }))
+        if !deck.error.isEmpty { Text(deck.error).font(.callout).foregroundStyle(.orange) }
+      }.padding(20).frame(width: 340)
+    }
     MenuBarExtra {
       Panel(deck: deck).buttonStyle(DeckButtonStyle()).controlSize(.regular)
     } label: {

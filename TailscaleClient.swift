@@ -26,14 +26,17 @@ struct TailscaleStatus: Decodable {
     CurrentTailnet != nil && ["Running", "Stopped", "Starting"].contains(BackendState)
   }
   var connected: Bool { BackendState == "Running" }
-  var addresses: [String] {
+  var addresses: [String] { devices.map(\.address) }
+  // Peers by full name, or by IP when the network has no MagicDNS.
+  var devices: [(address: String, ip: String?, online: Bool)] {
     guard connected, let Peer else { return [] }
     return Peer.values.compactMap { device in
-      if CurrentTailnet?.MagicDNSEnabled == true, let dns = device.DNSName, !dns.isEmpty {
-        return dns.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-      }
-      return device.TailscaleIPs?.first
-    }.sorted()
+      let ip = device.TailscaleIPs?.first
+      let name = (device.DNSName ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
+      let named = CurrentTailnet?.MagicDNSEnabled == true && !name.isEmpty
+      guard let address = named ? name : ip else { return nil }
+      return (address, ip, device.Online == true)
+    }.sorted { $0.address < $1.address }
   }
   var subnets: [String] {
     Set((Peer ?? [:]).values.flatMap { $0.PrimaryRoutes ?? [] }).filter { Subnet($0) != nil }.sorted()
@@ -47,14 +50,6 @@ struct TailscaleStatus: Decodable {
     if !on && connected { return ["down"] }
     return nil
   }
-  func peer(_ address: String) -> Device? {
-    Peer?.values.first { peer in
-      peer.DNSName?.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == address
-        || peer.TailscaleIPs?.first == address
-    }
-  }
-  func peerIP(_ address: String) -> String? { peer(address)?.TailscaleIPs?.first }
-  func peerOnline(_ address: String) -> Bool { connected && peer(address)?.Online == true }
 }
 
 func bundledTool(_ name: String) -> URL {
@@ -72,7 +67,7 @@ func process(_ executable: URL, _ args: [String]) -> Process {
 
 // Runs the Tailscale command line for the official app or for one managed daemon.
 // Every call except logIn blocks for at most its timeout.
-struct TailscaleClient {
+struct TailscaleClient: Hashable {
   let executable: URL
   let socket: String?
 
