@@ -3,7 +3,7 @@ name: Live test
 on:
   workflow_dispatch:
   push:
-    branches: [live-test]
+    branches: [exit-prototype]
 permissions:
   contents: read
 jobs:
@@ -18,4 +18,4 @@ jobs:
         with:
           go-version-file: go.mod
       - run: ./build.sh && ./packaging/package.sh "$(cat VERSION)"
-      - run: ./scripts/live-test.sh
+      - run: ./scripts/exit-prototype.sh

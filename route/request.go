@@ -36,7 +36,7 @@ func Decode(data []byte) (Request, error) {
 		return Request{}, errors.New("invalid route request")
 	}
 	for _, s := range r.Routes {
-		if !IsPeer(s) && !IsSubnet(s) {
+		if !IsPeer(s) && !IsSubnet(s) && !IsInternet(s) {
 			return Request{}, fmt.Errorf("invalid route: %q", s)
 		}
 	}
@@ -44,6 +44,10 @@ func Decode(data []byte) (Request, error) {
 	r.Routes = slices.Compact(r.Routes)
 	return r, nil
 }
+
+// IsInternet reports whether s is one half of the IPv4 internet. Two halves take
+// precedence over the default route without replacing it.
+func IsInternet(s string) bool { return s == "0.0.0.0/1" || s == "128.0.0.0/1" }
 
 // IsPeer reports whether s is a canonical Tailscale device address.
 func IsPeer(s string) bool {

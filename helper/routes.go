@@ -60,7 +60,7 @@ func (t *routeTable) sync(wanted []string, local []net.Addr) map[string]string {
 // Only subnet routes can overlap a network this Mac is attached to.
 func overlaps(route string, local []net.Addr) bool {
 	p, err := netip.ParsePrefix(route)
-	return err == nil && slices.ContainsFunc(local, func(a net.Addr) bool {
+	return err == nil && p.Bits() > 1 && slices.ContainsFunc(local, func(a net.Addr) bool {
 		l, err := netip.ParsePrefix(a.String())
 		return err == nil && p.Overlaps(l.Masked())
 	})
