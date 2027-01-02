@@ -46,6 +46,7 @@ struct RoutePlan {
         .reduce(into: taken) { $0.formUnion($1.element.peers.values) }
       for ip in others.intersection(network.peers.values) { skipped[ip] = sharedAddress }
     }
+    for ip in networks.flatMap(\.peers.values) where isIPv6Peer(ip) { skipped[ip] = ipv6Only }
     self.skipped = skipped
 
     var plan = Payload(noSearch: conflicts.filteredSearch)
@@ -68,6 +69,10 @@ struct RoutePlan {
 }
 
 private let sharedAddress = "Also used on another network"
+private let ipv6Only = "TailDeck doesn’t route IPv6 addresses"
+
+// Keep in step with peers6 in router/table.go.
+func isIPv6Peer(_ text: String) -> Bool { text.lowercased().hasPrefix("fd7a:115c:a1e0:") }
 
 // A Tailscale device address. The helper refuses a whole request over any other.
 func isPeerAddress(_ text: String) -> Bool {

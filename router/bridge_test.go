@@ -63,6 +63,14 @@ func addr(ip string, port int) tcpip.FullAddress {
 	return tcpip.FullAddress{Addr: tcpip.AddrFromSlice(net.ParseIP(ip).To4()), Port: uint16(port)}
 }
 
+// headerLen is the size of a SOCKS5 address header, from its address type.
+func headerLen(h []byte) int {
+	if h[3] == 4 {
+		return 22
+	}
+	return 10
+}
+
 // fakeSocks accepts SOCKS5 CONNECT requests, records each target and echoes data.
 func fakeSocks(t *testing.T) (int, chan string) {
 	l, e := net.Listen("tcp", "127.0.0.1:0")
@@ -84,11 +92,16 @@ func fakeSocks(t *testing.T) (int, chan string) {
 					return
 				}
 				c.Write([]byte{5, 0})
-				h := make([]byte, 10) // ver cmd rsv atyp=1 ip4 port
-				if _, err := io.ReadFull(c, h); err != nil {
+				h := make([]byte, 22) // ver cmd rsv atyp ip port
+				if _, err := io.ReadFull(c, h[:4]); err != nil {
 					return
 				}
-				got <- net.IP(h[4:8]).String() + ":" + strconv.Itoa(int(binary.BigEndian.Uint16(h[8:])))
+				h = h[:headerLen(h)]
+				if _, err := io.ReadFull(c, h[4:]); err != nil {
+					return
+				}
+				end := len(h) - 2
+				got <- net.JoinHostPort(net.IP(h[4:end]).String(), strconv.Itoa(int(binary.BigEndian.Uint16(h[end:]))))
 				c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
 				io.Copy(c, c)
 			}(c)
@@ -169,6 +182,22 @@ func TestBridge(t *testing.T) {
 	}
 	d.Close()
 
+	// An IPv6-only device is reached by name, over IPv4 as far as the Mac can tell.
+	rt.apply(planOf(map[string]target{"six.home.ts.net": {peer6, port}}, nil))
+	v, e := gonet.DialTCP(s, addr(synthetic("six.home.ts.net"), 22), ipv4.ProtocolNumber)
+	if e != nil {
+		t.Fatal("ipv6 dial:", e)
+	}
+	v.SetDeadline(time.Now().Add(5 * time.Second))
+	v.Write([]byte("six!"))
+	if _, e := io.ReadFull(v, b[:4]); e != nil || string(b[:4]) != "six!" {
+		t.Fatal("ipv6 echo", e)
+	}
+	if g := <-got; g != "["+peer6+"]:22" {
+		t.Fatal("ipv6 socks target", g)
+	}
+	v.Close()
+
 	checkSubnetTCP(t, s, port, got)
 	checkUDPBridge(t, s, ip)
 }
@@ -211,15 +240,17 @@ func fakeUDPRelay(t *testing.T, tag byte) (int, chan struct{}) {
 						if err != nil {
 							return
 						}
-						if host := net.IP(buf[4:8]).String(); n < 10 || host != "100.64.0.7" && host != "10.1.11.7" || binary.BigEndian.Uint16(buf[8:]) != 443 {
+						end := headerLen(buf) - 2
+						host := net.IP(buf[4:end]).String()
+						if n < end+2 || host != "100.64.0.7" && host != "10.1.11.7" && host != peer6 || binary.BigEndian.Uint16(buf[end:]) != 443 {
 							return
 						}
 						buf[2] = 1
 						u.WriteToUDP(buf[:n], src) // fragment must be ignored
 						buf[2] = 0
-						buf[7] = 8
+						buf[end-1] = 8
 						u.WriteToUDP(buf[:n], src) // wrong peer
-						buf[7] = 7
+						buf[end-1] = 7
 						u.WriteToUDP(append(buf[:n], tag), src)
 					}
 				}()
@@ -229,6 +260,14 @@ func fakeUDPRelay(t *testing.T, tag byte) (int, chan struct{}) {
 		}
 	}()
 	return l.Addr().(*net.TCPAddr).Port, closed
+}
+
+const peer6 = "fd7a:115c:a1e0::7"
+
+func synthetic(name string) string {
+	rt.RLock()
+	defer rt.RUnlock()
+	return rt.names[name+"."]
 }
 
 func checkUDPBridge(t *testing.T, s *stack.Stack, homeIP string) {
@@ -268,9 +307,7 @@ func checkUDPBridge(t *testing.T, s *stack.Stack, homeIP string) {
 	both := map[string]target{"nas.home.ts.net": home, "nas.work.ts.net": work}
 	rt.apply(planOf(both, nil))
 	waitClosed(closedA)
-	rt.RLock()
-	workIP := rt.names["nas.work.ts.net."]
-	rt.RUnlock()
+	workIP := synthetic("nas.work.ts.net")
 	first, second := dial(homeIP), dial(workIP)
 	echo(first, string(make([]byte, 1200)), "A")
 	echo(second, "second", "B")
@@ -284,6 +321,11 @@ func checkUDPBridge(t *testing.T, s *stack.Stack, homeIP string) {
 
 	rt.apply(routePlan{Subnets: map[string]int{"10.1.11.0/24": a}})
 	echo(dial("10.1.11.7"), "subnet", "A")
+	rt.apply(routePlan{})
+	waitClosed(closedA)
+
+	rt.apply(planOf(map[string]target{"six.home.ts.net": {peer6, a}}, nil))
+	echo(dial(synthetic("six.home.ts.net")), "six", "A")
 	rt.apply(routePlan{})
 	waitClosed(closedA)
 }

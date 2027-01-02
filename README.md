@@ -61,6 +61,7 @@ TailDeck maps full peer names to synthetic addresses in `198.19.0.0/16` so overl
 | TCP and UDP services using full names, short names (for private suffixes), or direct peer IPs | Inbound listeners, multicast and ICMP |
 | Private IPv4 subnets advertised by a managed network, when you turn them on | Public and IPv6 routes, and exit nodes on managed networks |
 | macOS system DNS and search domains | Short names for public-looking custom domains and apps that bypass system DNS |
+| IPv6-only devices, by name, from apps that use IPv4 | Connecting to a managed device’s IPv6 address |
 | Full peer names such as `nas.home.ts.net`, `db.work.internal` and `git.vpn.example.org` | Direct IP routing to a managed device whose IP is also used on another connected network |
 
 ### Subnet routes
@@ -79,7 +80,7 @@ Exit nodes on TailDeck-managed networks are not supported.
 
 ### UDP for managed profiles
 
-Use a device’s full MagicDNS name for outbound UDP, especially when networks share an IP. Direct IPv4 works for unambiguous peers. UDP targets must be peer addresses in `100.64.0.0/10` or addresses in an active subnet route. Each flow uses the selected profile’s SOCKS5 relay and closes when its route changes or after 90 seconds idle. The router allows 256 simultaneous UDP associations and drops payloads larger than 8,182 bytes. The optional port test in device details checks TCP only.
+Use a device’s full MagicDNS name for outbound UDP, especially when networks share an IP. Direct IPv4 works for unambiguous peers. UDP targets must be peer addresses in `100.64.0.0/10` or `fd7a:115c:a1e0::/48`, or addresses in an active subnet route. Each flow uses the selected profile’s SOCKS5 relay and closes when its route changes or after 90 seconds idle. The router allows 256 simultaneous UDP associations and drops payloads larger than 8,182 bytes. The optional port test in device details checks TCP only.
 
 ### Custom DNS domains
 

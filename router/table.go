@@ -86,6 +86,15 @@ func (r *router) apply(p routePlan) (route.Request, error) {
 	return req, nil
 }
 
+// Tailscale and Headscale give devices IPv6 addresses from this range. The Mac
+// has no route for them, so they are only ever a name's destination.
+var peers6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+
+func isPeer6(s string) bool {
+	ip, err := netip.ParseAddr(s)
+	return err == nil && peers6.Contains(ip)
+}
+
 // Caller holds the lock.
 func (r *router) lookup(local string) (target, kind) {
 	if t, ok := r.routes[local]; ok {
@@ -121,7 +130,7 @@ func (r *router) admit(tcp bool, local string, source, port uint16) (target, boo
 		}
 	}
 	r.RUnlock()
-	if how == unrouted || !tcp && how != bySubnet && !route.IsPeer(t.IP) {
+	if how == unrouted || !tcp && how != bySubnet && !route.IsPeer(t.IP) && !isPeer6(t.IP) {
 		return target{}, false
 	}
 	for _, pid := range refuse {

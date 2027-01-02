@@ -120,6 +120,7 @@ struct ProfileLifecycle {
       if let name = magicName(peer.DNSName ?? "", suffix: domain),
         name.split(separator: ".", maxSplits: 1).last == Substring(domain),
         let ip = peer.TailscaleIPs?.first(where: { $0.contains(".") })
+          ?? peer.TailscaleIPs?.first(where: isIPv6Peer)
       {
         peers[name] = ip
         devices[name] = peer

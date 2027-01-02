@@ -14,7 +14,7 @@ The app polls every two seconds. Failed polls preserve the previous routes and t
 
 Suppose two networks both assign `100.64.0.7` to a NAS. Use the full name to choose a network.
 
-1. The app sends [the router](../router/client_darwin.go) a table mapping each full name to its peer IPv4 address and profile’s SOCKS port.
+1. The app sends [the router](../router/client_darwin.go) a table mapping each full name to its peer address and profile’s SOCKS port. It uses the IPv4 address, or the IPv6 address for a device that has no IPv4.
 2. The router sends the [privileged helper](../helper/main.go) the names, eligible direct addresses and search policy. The helper validates the request, configures a shared utun interface and passes its file descriptor back over a Unix socket.
 3. [Temporary macOS DNS settings](../helperdns/helperdns.go) direct matching queries to `198.19.255.253`. The [router](../router/main.go) answers A queries with distinct synthetic addresses in `198.19.0.0/16`. Both NAS names can therefore resolve to different addresses.
 4. The router receives packets from utun and uses the destination to select the profile. TCP uses SOCKS5 CONNECT. [UDP](../router/udp.go) keeps a SOCKS5 UDP association per flow and discards replies from unexpected peers. A changed or withdrawn route cancels the affected associations.

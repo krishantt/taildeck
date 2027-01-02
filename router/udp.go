@@ -51,6 +51,15 @@ func (r *router) forwardUDP(c adapter.UDPConn) {
 	}()
 }
 
+// udpHeader is the SOCKS5 prefix that names a datagram's destination.
+func udpHeader(ip string, port uint16) []byte {
+	kind, addr := byte(1), net.ParseIP(ip).To4()
+	if addr == nil {
+		kind, addr = 4, net.ParseIP(ip)
+	}
+	return binary.BigEndian.AppendUint16(append([]byte{0, 0, 0, kind}, addr...), port)
+}
+
 // Each local flow owns a SOCKS5 association. The control socket determines
 // its lifetime. Only accept replies from the selected relay and peer.
 func (f *udpFlow) serve(ctx context.Context, c net.Conn, port uint16) {
@@ -88,10 +97,7 @@ func (f *udpFlow) serve(ctx context.Context, c net.Conn, port uint16) {
 	ctrl.SetDeadline(time.Time{})
 	go func() { var b [1]byte; ctrl.Read(b[:]); f.cancel() }()
 
-	var header [10]byte
-	header[3] = 1
-	copy(header[4:8], net.ParseIP(f.target.IP).To4())
-	binary.BigEndian.PutUint16(header[8:], port)
+	header := udpHeader(f.target.IP, port)
 	touch := func() { c.SetReadDeadline(time.Now().Add(udpIdle)) }
 	touch()
 	go func() {
@@ -102,31 +108,31 @@ func (f *udpFlow) serve(ctx context.Context, c net.Conn, port uint16) {
 			if err != nil {
 				return
 			}
-			if n < 10 || n > 8192 || !bytes.Equal(buf[:10], header[:]) {
+			if n < len(header) || n > 8192 || !bytes.Equal(buf[:len(header)], header) {
 				continue
 			}
 			if ctx.Err() != nil {
 				return
 			}
 			touch()
-			if _, err = c.Write(buf[10:n]); err != nil {
+			if _, err = c.Write(buf[len(header):n]); err != nil {
 				return
 			}
 		}
 	}()
-	buf := make([]byte, 65545)
-	copy(buf, header[:])
+	buf := make([]byte, len(header)+65535)
+	copy(buf, header)
 	for {
-		n, err := c.Read(buf[10:])
+		n, err := c.Read(buf[len(header):])
 		if err != nil || ctx.Err() != nil {
 			return
 		}
 		touch()
 		// The bundled daemon reads SOCKS datagrams into an 8 KiB buffer.
-		if n+10 > 8192 {
+		if n+len(header) > 8192 {
 			continue
 		}
-		if _, err = relay.Write(buf[:10+n]); err != nil {
+		if _, err = relay.Write(buf[:len(header)+n]); err != nil {
 			return
 		}
 	}

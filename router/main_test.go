@@ -47,6 +47,18 @@ func TestOverlappingTailnets(t *testing.T) {
 	}
 }
 
+func TestIsPeer6(t *testing.T) {
+	for s, want := range map[string]bool{
+		"fd7a:115c:a1e0::7": true, "fd7a:115c:a1e0:ab12::1": true,
+		"fd7a:115c:a1e1::7": false, "2001:db8::1": false, "::1": false, "fe80::1": false,
+		"fd7a:115c:a1e0::7%en0": false, "100.64.0.1": false, "::ffff:100.64.0.1": false, "": false,
+	} {
+		if isPeer6(s) != want {
+			t.Error(s)
+		}
+	}
+}
+
 // The payload matches the one RoutePlan encodes in PrimaryTests.swift.
 func TestApplyPayload(t *testing.T) {
 	var p routePlan

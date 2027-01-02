@@ -234,6 +234,13 @@ import Foundation
       precondition((routed["direct"] as! [String: Int]).keys.sorted() == direct)
       precondition((routed["names"] as! NSDictionary).count == 3 && result.skipped.count == 3 - direct.count)
     }
+    // A device without IPv4 is routed by name only.
+    let six = RoutePlan.Network(
+      id: "six", port: 21111, peers: ["six.w.internal": "fd7a:115c:a1e0::7"], subnets: [])
+    let named = RoutePlan(networks: [six], native: nil, local: [], daemons: [:])
+    let sixth = try json(named)
+    precondition((sixth["direct"] as! NSDictionary).count == 0 && named.skipped.count == 1)
+    precondition(((sixth["names"] as! NSDictionary)["six.w.internal"] as! NSDictionary)["IP"] as? String == "fd7a:115c:a1e0::7")
     // Keep in step with TestDecodeRejects in route/request_test.go.
     for ip in [
       "100.100.100.100", "100.64.0.0", "100.127.255.255", "100.63.255.255", "100.128.0.0",
@@ -279,6 +286,11 @@ import Foundation
     precondition(added.peers == ["nas.work.internal": "100.64.0.1"])
     precondition(added.devices["nas.work.internal"]?.Online == true && added.subnets == ["10.1.11.0/24"])
     precondition(added.offered(page) == nil && added.connected)
+    let mixed = try status(
+      #"{"BackendState":"Running","CurrentTailnet":{"Name":"w","MagicDNSSuffix":"work.internal"},"Peer":{"1":{"DNSName":"six.work.internal.","TailscaleIPs":["fd7a:115c:a1e0::7"]},"2":{"DNSName":"odd.work.internal.","TailscaleIPs":["2001:db8::1"]}}}"#)
+    var addressed = ProfileLifecycle(customServer: false)
+    _ = see(&addressed, mixed)
+    precondition(addressed.peers == ["six.work.internal": "fd7a:115c:a1e0::7"])
     // Failed polls keep the last snapshot and only mark it stale.
     for _ in 0..<3 { _ = see(&added, nil) }
     precondition(added.connected && !added.healthy && added.peers.count == 1)

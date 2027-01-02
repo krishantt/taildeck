@@ -10,9 +10,10 @@ The Primary has an exit node picker that changes the official app’s settings. 
 2. **Managed profiles.** Prototype on a disposable Mac. Selecting an exit node inside a userspace daemon only affects traffic sent to that daemon. System-wide routing must preserve access to other tailnets and keep the daemon’s own transport outside the tunnel.
 3. **Decide failure behavior before shipping.** Specify what happens to internet traffic if the selected node disappears. Make any fallback explicit. Verify public IPv4, IPv6, DNS, LAN access and simultaneous peer access before and after switching, sleep, crashes, disconnect and uninstall.
 
-## IPv6 in two stages
+## Native IPv6
 
-- **IPv6-only peers by name.** Retain both address families from peer status. Test forwarding from synthetic IPv4 addresses to IPv6 SOCKS targets over TCP and UDP. This lets IPv4 clients use full names without providing literal IPv6 access.
+IPv6-only peers already work by name from IPv4 clients, tested against simulated relays. Check one on a live network before promising it.
+
 - **Native IPv6.** Add dual-stack utun framing and routing, collision-checked synthetic IPv6 addresses and AAAA responses. Publish records only after routes are ready. Verify overlapping networks, packet sizes, native Tailscale coexistence and complete route withdrawal.
 
 ## Verification and distribution

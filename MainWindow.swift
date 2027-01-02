@@ -467,7 +467,9 @@ private struct DevicePage: View {
         }
         AddressRow("IP address", device.ip)
         ForEach((device.details.TailscaleIPs ?? []).filter { $0 != device.ip }, id: \.self) {
-          AddressRow($0.contains(":") ? "IPv6 address" : "IP address", $0)
+          AddressRow(
+            !$0.contains(":") ? "IP address"
+              : device.managed ? "IPv6 address (use the full name instead)" : "IPv6 address", $0)
         }
         if blocked {
           Text("Duplicate full name. TailDeck has disabled this route.").foregroundStyle(.orange)
