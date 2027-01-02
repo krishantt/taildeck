@@ -14,4 +14,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: ./scripts/route-probe.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: ./build.sh && ./packaging/package.sh "$(cat VERSION)"
+      - run: ./scripts/exit-prototype.sh

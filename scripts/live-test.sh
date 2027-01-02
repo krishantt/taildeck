@@ -1,6 +1,7 @@
 #!/bin/bash
 # Installs TailDeck and connects it to three private Headscale networks. Changes the
 # Mac it runs on, so it only runs on a disposable one. See .github/workflows/live.yml.
+# macOS bash does not stop on a bare [[ ]] or (( )), so every check needs an explicit exit.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ ${GITHUB_ACTIONS:-} == true ]] || { echo "live-test.sh only runs on a disposable CI Mac" >&2; exit 1; }
@@ -100,7 +101,7 @@ for n in "${names[@]}"; do
   until_ok 40 "$n device answers" says "box.$n.test.internal" "$n"
   echo "   $(address "box.$n.test.internal")"
 done
-[[ $(address box.home.test.internal) != $(address box.work.test.internal) ]]
+[[ $(address box.home.test.internal) != $(address box.work.test.internal) ]] || { echo "FAILED: both names share an address" >&2; exit 1; }
 echo "ok: networks sharing an address stay apart"
 until_ok 5 "internet still works" internet
 
@@ -118,6 +119,10 @@ until_ok 20 "cleans up again" clean
 
 step "uninstall"
 sudo /Library/PrivilegedHelperTools/$bundle.uninstall
-[[ ! -e /Applications/TailDeck.app && ! -e /var/run/$bundle.helper.sock ]]
+for left in /Applications/TailDeck.app /Library/PrivilegedHelperTools/$bundle.helper /Library/LaunchDaemons/$bundle.helper.plist; do
+  [[ ! -e $left ]] || { echo "FAILED: $left is still there" >&2; exit 1; }
+done
+if pgrep -f $bundle.helper; then echo "FAILED: the helper is still running" >&2; exit 1; fi
+echo "ok: the app and helper are gone"
 until_ok 5 "internet still works" internet
 echo; echo "live test passed"

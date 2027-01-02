@@ -67,7 +67,7 @@ Y
 hs() { "$work/headscale" -c "$work/config.yaml" "$@" 2>/dev/null; }
 hs serve > "$work/headscale.log" & until_ok 20 "control server" curl -fsS http://127.0.0.1:8100/health
 hs users create tester; key=$(hs preauthkeys create --user 1 --reusable -o json | json 'd["key"]')
-ts() { local n=$1; shift; "$app/tailscale" --socket="$work/$n.s" "$@"; }
+ts() { local n=$1; shift; "$app/tailscale" --socket="$work/$n.s" "$@" 2> >(grep -v "client version" >&2); }
 mkdir "$work/box" "$work/client"
 EXIT_IF=$ifc "$work/boxd" --tun=userspace-networking --no-logs-no-support --statedir="$work/box" --socket="$work/box.s" > "$work/box.log" 2>&1 & box=$!
 until_ok 10 "exit node daemon" test -S "$work/box.s"
@@ -85,9 +85,10 @@ ts client set --exit-node=100.64.0.1 --exit-node-allow-lan-access
 sent() { ts box status --json | json 'sum(p["TxBytes"] for p in d["Peer"].values())'; }
 fetch() { curl -4 -fsS -m "${1:-20}" -o /dev/null -w '%{speed_download} bytes/s, connect %{time_connect}s' 'https://speed.cloudflare.com/__down?bytes=5000000'; }
 measure() { # expectation, description
-  local before after; before=$(sent); echo "   $(fetch)"; after=$(sent)
+  local before after; before=$(sent); fetch || { echo "FAILED: download ($2)"; return 1; }; echo; after=$(sent)
   echo "   exit node carried $((after - before)) bytes"
-  if [[ $1 == exit ]]; then ((after - before > 5000000)); else ((after - before < 500000)); fi; echo "ok: $2"
+  if [[ $1 == exit ]]; then test $((after - before)) -gt 5000000; else test $((after - before)) -lt 500000; fi || { echo "FAILED: $2"; return 1; }
+  echo "ok: $2"
 }
 mkfifo "$work/plan"
 route_on() {
@@ -97,7 +98,10 @@ route_on() {
   until_ok 10 "router applied the routes" grep -q '{}' "$work/router.out"
 }
 step "without the route"; measure direct "traffic goes out directly"
-step "with the route"; route_on; netstat -rn -f inet | grep -E "^(0/1|128)"
+step "with the route"
+# Lets sockets pinned to the physical interface out while the internet is routed elsewhere.
+gw=$(route -n get default | awk '/gateway:/{print $2}'); sudo route -n add -net default "$gw" -ifscope "$ifc"
+route_on; netstat -rn -f inet | grep -E "^(0/1|128)"
 measure exit "traffic leaves through the exit node"
 measure exit "and keeps doing so"
 until_ok 10 "the local network gateway still resolves names" python3 -c 'import socket; socket.gethostbyname("github.com")'
