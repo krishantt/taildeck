@@ -51,4 +51,6 @@ The root helper checks the client’s macOS user ID. The router verifies that th
 
 When the last managed route disappears, the app closes the router input. The helper removes host routes, releases utun and closes its temporary DNS session. During troubleshooting, distinguish peer reachability, system name resolution and service availability. The device page tests these separately, with an optional TCP port check.
 
+The [live test](../scripts/live-test.sh) installs the package on a throwaway GitHub Mac and connects it to three private Headscale networks, two with the same device addresses and one without IPv4. It covers sign-in, names, quitting, reconnecting and uninstalling. Start it with `gh workflow run live.yml` before a release.
+
 For build commands and live helper checks, see [Build from source](../README.md#build-from-source).

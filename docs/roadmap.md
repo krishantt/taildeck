@@ -12,7 +12,7 @@ The Primary has an exit node picker that changes the official app’s settings. 
 
 ## Native IPv6
 
-IPv6-only peers already work by name from IPv4 clients, tested against simulated relays. Check one on a live network before promising it.
+IPv6-only peers already work by name from IPv4 clients. The live test covers TCP. UDP is tested against simulated relays.
 
 - **Native IPv6.** Add dual-stack utun framing and routing, collision-checked synthetic IPv6 addresses and AAAA responses. Publish records only after routes are ready. Verify overlapping networks, packet sizes, native Tailscale coexistence and complete route withdrawal.
 
