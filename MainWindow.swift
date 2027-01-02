@@ -127,6 +127,34 @@ private struct ServerForm: View {
   }
 }
 
+private struct RenameForm: View {
+  let deck: Deck
+  let profile: Profile
+  @Environment(\.dismiss) private var dismiss
+  @ViewState private var name: String
+  init(deck: Deck, profile: Profile) {
+    self.deck = deck
+    self.profile = profile
+    _name = ViewState(initialValue: profile.customName ?? "")
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text("Rename \(profile.title)").font(.headline)
+      TextField(profile.displayName ?? profile.name, text: $name).textFieldStyle(.roundedBorder)
+      Text("Only changes the name in TailDeck. Leave it empty to use the network’s own name.")
+        .font(.callout).foregroundStyle(.secondary)
+      HStack {
+        Spacer()
+        Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Rename") {
+          deck.rename(profile.id, name)
+          dismiss()
+        }.keyboardShortcut(.defaultAction)
+      }
+    }.padding(20).frame(width: 380)
+  }
+}
+
 private struct NetworkRow: View {
   @ObservedObject var deck: Deck
   let id: UUID?
@@ -251,7 +279,6 @@ private struct NetworkPage: View {
   @ViewState private var forgetting = false
   @ViewState private var deleting = false
   @ViewState private var renaming = false
-  @ViewState private var newName = ""
   var body: some View {
     let devices = deck.devices(id)
     let profile = deck.profile(id)
@@ -308,20 +335,13 @@ private struct NetworkPage: View {
       if let profile, let life, life.connected { subnets(profile, life.subnets) }
       if let profile {
         HStack {
-          Button("Rename…") {
-            newName = profile.customName ?? ""
-            renaming = true
-          }
+          Button("Rename…") { renaming = true }
           Button("Delete tailnet…", role: .destructive) { deleting = true }
         }
       }
     }
-    .alert("Rename \(deck.title(id))", isPresented: $renaming) {
-      TextField(profile?.displayName ?? "Name", text: $newName)
-      Button("Rename") { if let id { deck.rename(id, newName) } }
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      Text("Only changes the name in TailDeck. Leave it empty to use the network’s own name.")
+    .sheet(isPresented: $renaming) {
+      if let profile { RenameForm(deck: deck, profile: profile) }
     }
     .alert("Forget DNS trust for \(deck.title(id))?", isPresented: $forgetting) {
       Button("Forget trust", role: .destructive) {
