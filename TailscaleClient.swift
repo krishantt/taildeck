@@ -6,11 +6,18 @@ struct TailscaleStatus: Decodable {
     let MagicDNSEnabled: Bool?
     let MagicDNSSuffix: String?
   }
-  struct Device: Decodable {
+  struct Device: Decodable, Hashable {
     let DNSName: String?
     let TailscaleIPs: [String]?
     let Online: Bool?
     let PrimaryRoutes: [String]?
+    let OS: String?
+    let LastSeen: String?
+    let KeyExpiry: String?
+    var name: String? {
+      let name = (DNSName ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
+      return name.isEmpty ? nil : name
+    }
   }
   let BackendState: String
   let AuthURL: String?
@@ -28,14 +35,13 @@ struct TailscaleStatus: Decodable {
   var connected: Bool { BackendState == "Running" }
   var addresses: [String] { devices.map(\.address) }
   // Peers by full name, or by IP when the network has no MagicDNS.
-  var devices: [(address: String, ip: String?, online: Bool)] {
+  var devices: [(address: String, ip: String?, device: Device)] {
     guard connected, let Peer else { return [] }
     return Peer.values.compactMap { device in
       let ip = device.TailscaleIPs?.first
-      let name = (device.DNSName ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "."))
-      let named = CurrentTailnet?.MagicDNSEnabled == true && !name.isEmpty
-      guard let address = named ? name : ip else { return nil }
-      return (address, ip, device.Online == true)
+      let name = CurrentTailnet?.MagicDNSEnabled == true ? device.name : nil
+      guard let address = name ?? ip else { return nil }
+      return (address, ip, device)
     }.sorted { $0.address < $1.address }
   }
   var subnets: [String] {
@@ -140,6 +146,22 @@ struct TailscaleClient: Hashable {
       route.contains("DERP") ? "Relay" : route.contains("peer-relay") ? "Peer relay" : "Direct"
     return path + " · " + line[latency.upperBound...]
   }
+}
+
+// Tailscale reports an unset time as year 1.
+func statusDate(_ text: String?) -> Date? {
+  guard
+    let text = text?.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression),
+    let date = ISO8601DateFormatter().date(from: text), date.timeIntervalSince1970 > 0
+  else { return nil }
+  return date
+}
+
+// A link macOS opens in the matching app. The network picks the name, so only a
+// plain host name or device address may reach Terminal.
+func serviceURL(_ scheme: String, _ address: String) -> URL? {
+  guard magicName(address, suffix: nil) != nil || isPeerAddress(address) else { return nil }
+  return URL(string: scheme + "://" + address)
 }
 
 func secureURL(_ text: String?) -> URL? {

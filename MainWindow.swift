@@ -167,6 +167,41 @@ private struct DeviceRow: View {
     .contextMenu {
       Button("Copy name") { copyToPasteboard(device.address) }
       Button("Copy IP address") { copyToPasteboard(device.ip) }
+      Divider()
+      OpenActions(address: device.address)
+    }
+  }
+}
+
+private struct OpenActions: View {
+  let address: String
+  var body: some View {
+    action("Open in browser", "globe", "http")
+    action("SSH", "terminal", "ssh")
+    action("File sharing", "folder", "smb")
+  }
+  @ViewBuilder private func action(_ title: String, _ icon: String, _ scheme: String) -> some View {
+    if let url = serviceURL(scheme, address) {
+      Button(title, systemImage: icon) { NSWorkspace.shared.open(url) }.help(url.absoluteString)
+    }
+  }
+}
+
+private struct AddressRow: View {
+  let label: String
+  let value: String
+  init(_ label: String, _ value: String) {
+    self.label = label
+    self.value = value
+  }
+  var body: some View {
+    HStack {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(label).font(.callout).foregroundStyle(.secondary)
+        Text(value).monospacedDigit().textSelection(.enabled)
+      }
+      Spacer()
+      CopyAddress(address: value)
     }
   }
 }
@@ -215,6 +250,8 @@ private struct NetworkPage: View {
   let id: UUID?
   @ViewState private var forgetting = false
   @ViewState private var deleting = false
+  @ViewState private var renaming = false
+  @ViewState private var newName = ""
   var body: some View {
     let devices = deck.devices(id)
     let profile = deck.profile(id)
@@ -258,10 +295,33 @@ private struct NetworkPage: View {
           }
         }
       }
-      if let profile, let life, life.connected { subnets(profile, life.subnets) }
-      if profile != nil {
-        Button("Delete tailnet…", role: .destructive) { deleting = true }
+      if let mac = deck.thisMac(id) {
+        Card(title: "This Mac") {
+          if let name = mac.name { AddressRow("Full name", name) }
+          ForEach(mac.TailscaleIPs ?? [], id: \.self) { AddressRow("IP address", $0) }
+          if profile != nil {
+            Text("Devices on this network can’t open connections to this Mac through TailDeck.")
+              .font(.callout).foregroundStyle(.secondary)
+          }
+        }
       }
+      if let profile, let life, life.connected { subnets(profile, life.subnets) }
+      if let profile {
+        HStack {
+          Button("Rename…") {
+            newName = profile.customName ?? ""
+            renaming = true
+          }
+          Button("Delete tailnet…", role: .destructive) { deleting = true }
+        }
+      }
+    }
+    .alert("Rename \(deck.title(id))", isPresented: $renaming) {
+      TextField(profile?.displayName ?? "Name", text: $newName)
+      Button("Rename") { if let id { deck.rename(id, newName) } }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("Only changes the name in TailDeck. Leave it empty to use the network’s own name.")
     }
     .alert("Forget DNS trust for \(deck.title(id))?", isPresented: $forgetting) {
       Button("Forget trust", role: .destructive) {
@@ -346,16 +406,27 @@ private struct DevicePage: View {
     } content: {
       Card(title: "Addresses") {
         if device.address != device.ip {
-          address("Full name", device.address)
+          AddressRow("Full name", device.address)
           Divider()
         }
-        address("IP address", device.ip)
+        AddressRow("IP address", device.ip)
+        ForEach((device.details.TailscaleIPs ?? []).filter { $0 != device.ip }, id: \.self) {
+          AddressRow($0.contains(":") ? "IPv6 address" : "IP address", $0)
+        }
         if blocked {
           Text("Duplicate full name. TailDeck has disabled this route.").foregroundStyle(.orange)
         }
         if let addressIssue {
           Text(addressIssue + ". Use the full name instead of the IP address.")
             .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      if !blocked {
+        HStack { OpenActions(address: device.address) }
+      }
+      if !details.isEmpty {
+        Card(title: "Details") {
+          ForEach(details, id: \.label) { LabeledContent($0.label, value: $0.value) }
         }
       }
       Card(title: "Connectivity") {
@@ -374,15 +445,17 @@ private struct DevicePage: View {
       }
     }
   }
-  private func address(_ label: String, _ value: String) -> some View {
-    HStack {
-      VStack(alignment: .leading, spacing: 2) {
-        Text(label).font(.callout).foregroundStyle(.secondary)
-        Text(value).monospacedDigit().textSelection(.enabled)
-      }
-      Spacer()
-      CopyAddress(address: value)
-    }
+  private var details: [(label: String, value: String)] {
+    let routes = (device.details.PrimaryRoutes ?? []).joined(separator: ", ")
+    let seen = device.online ? nil : statusDate(device.details.LastSeen)
+    let expiry = statusDate(device.details.KeyExpiry)
+    return [
+      ("System", device.details.OS),
+      ("Last seen", seen?.formatted(date: .abbreviated, time: .shortened)),
+      (expiry.map { $0 < Date() } == true ? "Key expired" : "Key expires",
+        expiry?.formatted(date: .abbreviated, time: .omitted)),
+      ("Routes", routes),
+    ].compactMap { label, value in value.flatMap { $0.isEmpty ? nil : (label, $0) } }
   }
   private func test() {
     let service = UInt16(port)

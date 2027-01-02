@@ -111,8 +111,16 @@ import Foundation
     let up = fixture.replacingOccurrences(of: #""TailscaleIPs""#, with: #""Online":true,"TailscaleIPs""#)
     let reachable = try decode(up)
     let stopped = try decode(up.replacingOccurrences(of: "Running", with: "Stopped"))
-    precondition(reachable.devices.first?.online == true && p.devices.first?.online == false)
+    precondition(reachable.devices.first?.device.Online == true && p.devices.first?.device.Online == nil)
     precondition(stopped.devices.isEmpty)
+    precondition(statusDate("2026-12-22T12:36:19.1Z") == statusDate("2026-12-22T12:36:19Z"))
+    precondition(statusDate("2026-12-22T12:36:19Z") != nil)
+    precondition(statusDate("0001-01-01T00:00:00Z") == nil && statusDate(nil) == nil)
+    precondition(serviceURL("ssh", "nas.home.ts.net")?.absoluteString == "ssh://nas.home.ts.net")
+    precondition(serviceURL("ssh", "100.64.0.1") != nil)
+    for host in ["-oProxyCommand=x.ts.net", "a b.ts.net", "nas.ts.net/x", "me@nas.ts.net", ""] {
+      precondition(serviceURL("ssh", host) == nil)
+    }
     let relay = "pong from nas (100.64.0.1) via DERP(sin) in 201ms"
     precondition(TailscaleClient.pingSummary(relay) == "Relay · 201ms")
     precondition(
@@ -265,7 +273,7 @@ import Foundation
     precondition(see(&added, waiting) == [] && added.signInURL == page)
     precondition(see(&added, up) == [] && added.healthy && added.signInURL == nil)
     precondition(added.peers == ["nas.work.internal": "100.64.0.1"])
-    precondition(added.onlinePeers == ["nas.work.internal"] && added.subnets == ["10.1.11.0/24"])
+    precondition(added.devices["nas.work.internal"]?.Online == true && added.subnets == ["10.1.11.0/24"])
     precondition(added.offered(page) == nil && added.connected)
     // Failed polls keep the last snapshot and only mark it stale.
     for _ in 0..<3 { _ = see(&added, nil) }

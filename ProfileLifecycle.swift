@@ -35,7 +35,8 @@ struct ProfileLifecycle {
   private(set) var health = RefreshHealth()
   // The last connected snapshot. Peers by full name.
   private(set) var peers: [String: String] = [:]
-  private(set) var onlinePeers: Set<String> = []
+  private(set) var devices: [String: TailscaleStatus.Device] = [:]
+  private(set) var own: TailscaleStatus.Device?
   private(set) var subnets: [String] = []
   // True after the user adds a profile, until its sign-in page opens or login ends.
   private(set) var opensBrowser: Bool
@@ -106,7 +107,8 @@ struct ProfileLifecycle {
     }
     state = .connected
     peers = [:]
-    onlinePeers = []
+    devices = [:]
+    own = status.own
     subnets = status.subnets
     for peer in status.Peer?.values ?? [:].values {
       if let name = magicName(peer.DNSName ?? "", suffix: domain),
@@ -114,7 +116,7 @@ struct ProfileLifecycle {
         let ip = peer.TailscaleIPs?.first(where: { $0.contains(".") })
       {
         peers[name] = ip
-        if peer.Online == true { onlinePeers.insert(name) }
+        devices[name] = peer
       }
     }
   }

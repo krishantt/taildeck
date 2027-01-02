@@ -11,6 +11,7 @@ Keep your home NAS and work server connected at the same time. Use their full Ma
 - Switch each network independently or toggle all of them together.
 - Sign in through Tailscale or connect to a custom HTTPS control server.
 - Search every device in one window. Select a device to copy its addresses, test latency and see whether the path is direct or relayed.
+- Open a device in your browser, Terminal or Finder without typing its name.
 - Switch networks and copy device names from the menu bar without opening the window.
 - Keep using the official Tailscale app if you like. TailDeck reuses its signed-in account without registering another node for that network.
 
@@ -45,9 +46,9 @@ ssh user@nas.home.ts.net
 curl https://dashboard.work.ts.net
 ```
 
-Use your actual device names. Select a device and choose **Test connectivity** to ping the peer on the selected network and check its full name through macOS DNS. Enter an optional TCP port such as 22 or 443 to check whether a connection opens. For managed devices, the DNS check looks for a TailDeck synthetic address. It cannot verify the identity of the remote service. TCP checks are skipped on DNS failure or a blocked name.
+Use your actual device names. **Open in browser**, **SSH** and **File sharing** on a device’s page open its full name in the matching app. SSH uses your Mac user name unless `~/.ssh/config` sets another. Select a device and choose **Test connectivity** to ping the peer on the selected network and check its full name through macOS DNS. Enter an optional TCP port such as 22 or 443 to check whether a connection opens. For managed devices, the DNS check looks for a TailDeck synthetic address. It cannot verify the identity of the remote service. TCP checks are skipped on DNS failure or a blocked name.
 
-The **All** switch includes the native account. Turn on **Open at Login** in **TailDeck > Settings** to start TailDeck in the menu bar when you sign in to macOS. TailDeck remembers which managed profiles were on and reconnects them whenever the app launches. Quitting TailDeck stops only the sessions it started. Deleting a profile removes it from TailDeck but retains its local sign-in files and remote device registration.
+The **All** switch includes the native account. Turn on **Open at Login** in **TailDeck > Settings** to start TailDeck in the menu bar when you sign in to macOS. TailDeck remembers which managed profiles were on and reconnects them whenever the app launches. Quitting TailDeck stops only the sessions it started. Choose **Rename** on a network’s page to change the name TailDeck shows for it. Deleting a profile removes it from TailDeck but retains its local sign-in files and remote device registration.
 
 ## How routing works
 

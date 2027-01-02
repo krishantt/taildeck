@@ -121,6 +121,7 @@ struct Endpoint: Hashable {
   let address: String
   let ip: String
   let online: Bool
+  let details: TailscaleStatus.Device
   let client: TailscaleClient
   var managed: Bool { client.socket != nil }
   var name: String { address == ip ? ip : address.components(separatedBy: ".").first ?? address }
@@ -185,16 +186,29 @@ final class Deck: ObservableObject {
       return (primary?.devices ?? []).compactMap { device in
         device.ip.map {
           Endpoint(
-            network: nil, address: device.address, ip: $0, online: device.online, client: .native)
+            network: nil, address: device.address, ip: $0,
+            online: device.device.Online == true, details: device.device, client: .native)
         }
       }
     }
     guard let s = sessions[id], s.lifecycle.connected else { return [] }
-    return s.lifecycle.peers.sorted { $0.key < $1.key }.map { name, ip in
-      Endpoint(
-        network: id, address: name, ip: ip,
-        online: s.lifecycle.healthy && s.lifecycle.onlinePeers.contains(name), client: s.client)
+    return s.lifecycle.devices.sorted { $0.key < $1.key }.compactMap { name, device in
+      s.lifecycle.peers[name].map {
+        Endpoint(
+          network: id, address: name, ip: $0,
+          online: s.lifecycle.healthy && device.Online == true, details: device, client: s.client)
+      }
     }
+  }
+  func thisMac(_ id: UUID?) -> TailscaleStatus.Device? {
+    guard let id else { return online ? primary?.own : nil }
+    guard let life = sessions[id]?.lifecycle, life.connected else { return nil }
+    return life.own
+  }
+  // An empty name goes back to the one the network reports.
+  func rename(_ id: UUID, _ name: String) {
+    guard let i = profiles.firstIndex(where: { $0.id == id }) else { return }
+    profiles[i].customName = normalizedName(name)
   }
   var hasNotices: Bool { !error.isEmpty || !routingError.isEmpty || conflicts.filteredSearch }
   func setAll(_ on: Bool) {
@@ -570,7 +584,18 @@ struct AllToggle: View {
 struct Notices: View {
   @ObservedObject var deck: Deck
   var body: some View {
-    if !deck.error.isEmpty { notice(deck.error) }
+    if !deck.error.isEmpty {
+      HStack {
+        notice(deck.error)
+        Spacer()
+        Button {
+          deck.error = ""
+        } label: {
+          Image(systemName: "xmark")
+        }.buttonStyle(.plain).foregroundStyle(.secondary).help("Dismiss")
+          .accessibilityLabel("Dismiss")
+      }
+    }
     if !deck.routingError.isEmpty {
       notice(deck.routingError)
       Button("Retry routing") { deck.tunnel.retry() }
