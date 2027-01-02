@@ -3,21 +3,6 @@ import UserNotifications
 
 typealias ViewState<T> = SwiftUI.State<T>
 
-private let actionSize: CGFloat = 32
-
-private struct DeckButtonStyle: ButtonStyle {
-  func makeBody(configuration: Configuration) -> some View {
-    configuration.label
-      .font(.system(size: 14, weight: .medium))
-      .foregroundStyle(configuration.role == .destructive ? Color.red : Color.primary)
-      .padding(.horizontal, 12)
-      .frame(height: actionSize)
-      .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-      .contentShape(Rectangle())
-      .opacity(configuration.isPressed ? 0.6 : 1)
-  }
-}
-
 @discardableResult func copyToPasteboard(_ text: String) -> Bool {
   NSPasteboard.general.clearContents()
   return NSPasteboard.general.setString(text, forType: .string)
@@ -29,11 +14,9 @@ struct CopyAddress: View {
     Button {
       if copyToPasteboard(address) { token = UUID() }
     } label: {
-      Image(systemName: token == nil ? "doc.on.doc" : "checkmark").frame(
-        width: actionSize, height: actionSize
-      )
-      .contentShape(Rectangle())
-    }.buttonStyle(.plain).help("Copy " + address).accessibilityLabel("Copy " + address)
+      Image(systemName: token == nil ? "doc.on.doc" : "checkmark").frame(width: 22, height: 22)
+        .contentShape(Rectangle())
+    }.buttonStyle(.plain).foregroundStyle(.secondary).help("Copy " + address).accessibilityLabel("Copy " + address)
       .task(id: token) {
         guard token != nil else { return }
         do {
@@ -59,6 +42,45 @@ struct NetworkDot: View {
     StatusDot(color: !on ? .secondary : id == nil || life?.healthy == true ? .green : .orange)
   }
 }
+// A network and a device look the same in the window and the menu bar.
+struct NetworkLabel: View {
+  @ObservedObject var deck: Deck
+  let id: UUID?
+  var body: some View {
+    HStack(spacing: 8) {
+      NetworkDot(deck: deck, id: id)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(deck.title(id)).fontWeight(.semibold)
+        Text(id == nil ? "Primary · " + deck.status(id) : deck.status(id)).font(.caption)
+          .foregroundStyle(.secondary)
+      }.lineLimit(1)
+      Spacer(minLength: 0)
+    }
+  }
+}
+struct DeviceLabel: View {
+  @ObservedObject var deck: Deck
+  let device: Endpoint
+  var body: some View {
+    HStack(spacing: 8) {
+      StatusDot(color: device.online ? .green : .secondary)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(device.name)
+        if device.name != device.ip {
+          Text(device.ip).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        }
+      }.lineLimit(1)
+      Spacer(minLength: 0)
+      if deck.conflicts.ambiguous.contains(device.address.lowercased()) {
+        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+          .help("Another network has a device with this name. Use the full name.")
+          .accessibilityLabel("Duplicate name")
+      }
+    }.help(device.address)
+      .accessibilityElement(children: .combine)
+      .accessibilityValue(device.online ? "Online" : "Offline")
+  }
+}
 struct NetworkToggle: View {
   @ObservedObject var deck: Deck
   let id: UUID?
@@ -73,14 +95,20 @@ struct NetworkToggle: View {
         Toggle("Primary", isOn: Binding(get: { deck.online }, set: { deck.checkNative($0) }))
           .disabled(deck.changing || deck.primary?.BackendState == "Starting")
       }
-    }.labelsHidden().toggleStyle(.switch)
+    }.labelsHidden().toggleStyle(.switch).controlSize(.mini)
   }
 }
 struct AllToggle: View {
   @ObservedObject var deck: Deck
   var body: some View {
     Toggle("All", isOn: Binding(get: { deck.allOn }, set: { deck.setAll($0) }))
-      .toggleStyle(.switch).disabled(!deck.checked || deck.changing)
+      .toggleStyle(.switch).controlSize(.mini).disabled(!deck.checked || deck.changing)
+  }
+}
+struct Warning: View {
+  let text: String
+  var body: some View {
+    Label(text, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
   }
 }
 struct Notices: View {
@@ -88,7 +116,7 @@ struct Notices: View {
   var body: some View {
     if !deck.error.isEmpty {
       HStack {
-        notice(deck.error)
+        Warning(text: deck.error)
         Spacer()
         Button {
           deck.error = ""
@@ -99,15 +127,12 @@ struct Notices: View {
       }
     }
     if !deck.routingError.isEmpty {
-      notice(deck.routingError)
+      Warning(text: deck.routingError)
       Button("Retry routing") { deck.tunnel.retry() }
     }
     if deck.conflicts.filteredSearch {
-      notice("Duplicate device names. Use full names for the marked devices.")
+      Warning(text: "Duplicate device names. Use full names for the marked devices.")
     }
-  }
-  func notice(_ text: String) -> some View {
-    Label(text, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
   }
 }
 
@@ -123,30 +148,30 @@ struct Panel: View {
     openWindow(id: mainWindowID)
     NSApp.activate(ignoringOtherApps: true)
   }
+  private static let rowHeight: CGFloat = 38
   private var listHeight: CGFloat {
     let devices = deck.networks.filter(expanded.contains).reduce(0) { $0 + deck.devices($1).count }
-    return CGFloat(min(390, deck.networks.count * 56 + devices * 40))
+    return min(420, CGFloat(deck.networks.count + devices) * Self.rowHeight)
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      HStack(spacing: 7) {
-        Image(systemName: MenuIcon.symbol).font(.system(size: 20, weight: .medium))
-          .accessibilityHidden(true)
-        Text("TailDeck").font(.title2.weight(.semibold))
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 6) {
+        Image(systemName: MenuIcon.symbol).accessibilityHidden(true)
+        Text("TailDeck").font(.headline)
         Spacer()
         if deck.hasRows { AllToggle(deck: deck) }
       }
       Divider()
-      Notices(deck: deck)
+      Notices(deck: deck).fixedSize(horizontal: false, vertical: true)
       if !deck.checked {
         ProgressView().controlSize(.small)
       } else if deck.hasRows {
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: 8) {
+          LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(deck.networks, id: \.self) { id in
               row(id)
               if expanded.contains(id) {
-                ForEach(deck.devices(id), id: \.self) { deviceRow($0).padding(.leading, 30) }
+                ForEach(deck.devices(id), id: \.self) { deviceRow($0).padding(.leading, 20) }
               }
             }
           }
@@ -158,23 +183,17 @@ struct Panel: View {
         Spacer()
         Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
       }
-    }.font(.system(size: 15)).padding(20).frame(width: 420)
+    }.controlSize(.small).padding(12).frame(width: 330)
   }
   private func row(_ id: UUID?) -> some View {
-    HStack {
+    HStack(spacing: 8) {
       Button {
         expanded.formSymmetricDifference([id])
       } label: {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
           Image(systemName: expanded.contains(id) ? "chevron.down" : "chevron.right")
-            .font(.caption).frame(width: 12)
-          NetworkDot(deck: deck, id: id)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(deck.title(id)).fontWeight(.medium).lineLimit(1)
-            Text(id == nil ? "Primary · " + deck.status(id) : deck.status(id)).font(.callout)
-              .foregroundStyle(.secondary)
-          }
-          Spacer()
+            .font(.caption2.weight(.semibold)).foregroundStyle(.secondary).frame(width: 10)
+          NetworkLabel(deck: deck, id: id)
         }.contentShape(Rectangle())
       }.buttonStyle(.plain)
       if let life = id.flatMap({ deck.sessions[$0]?.lifecycle }) {
@@ -185,25 +204,17 @@ struct Panel: View {
         }
       }
       NetworkToggle(deck: deck, id: id)
-    }.frame(height: 48)
+    }.frame(height: Self.rowHeight)
   }
   private func deviceRow(_ device: Endpoint) -> some View {
-    HStack {
+    HStack(spacing: 4) {
       Button {
         open(.device(device.network, device.address))
       } label: {
-        HStack {
-          StatusDot(color: device.online ? .green : .secondary)
-          if deck.conflicts.ambiguous.contains(device.address.lowercased()) {
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-          }
-          Text(device.address).lineLimit(1).truncationMode(.middle)
-          Spacer()
-        }.contentShape(Rectangle())
+        DeviceLabel(deck: deck, device: device).contentShape(Rectangle())
       }.buttonStyle(.plain)
-        .accessibilityLabel(device.address + (device.online ? ", online" : ", offline"))
       CopyAddress(address: device.address)
-    }
+    }.frame(height: Self.rowHeight)
   }
 }
 enum MenuIcon {
@@ -278,11 +289,11 @@ private struct MenuLabel: View {
         Toggle(
           "Open at Login",
           isOn: Binding(get: { deck.loginItemEnabled }, set: { deck.setLoginItem($0) }))
-        if !deck.error.isEmpty { Text(deck.error).font(.callout).foregroundStyle(.orange) }
+        if !deck.error.isEmpty { Warning(text: deck.error) }
       }.padding(20).frame(width: 340)
     }
     MenuBarExtra {
-      Panel(deck: deck).buttonStyle(DeckButtonStyle()).controlSize(.regular)
+      Panel(deck: deck)
     } label: {
       MenuLabel(deck: deck, delegate: delegate)
     }.menuBarExtraStyle(.window)

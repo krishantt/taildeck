@@ -14,13 +14,20 @@ struct MainWindow: View {
           if query.isEmpty || !devices.isEmpty {
             DisclosureGroup(isExpanded: expansion(id)) {
               ForEach(devices, id: \.address) { device in
-                DeviceRow(
-                  device: device,
-                  ambiguous: deck.conflicts.ambiguous.contains(device.address.lowercased())
-                ).tag(Selection.device(id, device.address))
+                DeviceLabel(deck: deck, device: device).padding(.vertical, 2)
+                  .contextMenu {
+                    Button("Copy name") { copyToPasteboard(device.address) }
+                    Button("Copy IP address") { copyToPasteboard(device.ip) }
+                    Divider()
+                    OpenActions(address: device.address)
+                  }
+                  .tag(Selection.device(id, device.address))
               }
             } label: {
-              NetworkRow(deck: deck, id: id).tag(Selection.network(id))
+              HStack {
+                NetworkLabel(deck: deck, id: id)
+                NetworkToggle(deck: deck, id: id)
+              }.padding(.vertical, 2).tag(Selection.network(id))
             }
           }
         }
@@ -35,14 +42,14 @@ struct MainWindow: View {
         HStack {
           AddMenu(deck: deck, addingServer: $addingServer).menuStyle(.borderlessButton).fixedSize()
           Spacer()
-          if deck.hasRows { AllToggle(deck: deck).controlSize(.small) }
+          if deck.hasRows { AllToggle(deck: deck) }
         }.padding(12).background(.bar)
       }
       .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 380)
     } detail: {
       VStack(alignment: .leading, spacing: 0) {
         VStack(alignment: .leading, spacing: 8) { Notices(deck: deck) }
-          .padding([.horizontal, .top], deck.hasNotices ? 24 : 0)
+          .padding([.horizontal, .top], deck.hasNotices ? 20 : 0)
         page
       }
     }
@@ -155,52 +162,6 @@ private struct RenameForm: View {
   }
 }
 
-private struct NetworkRow: View {
-  @ObservedObject var deck: Deck
-  let id: UUID?
-  var body: some View {
-    HStack(spacing: 8) {
-      NetworkDot(deck: deck, id: id)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(deck.title(id)).fontWeight(.semibold).lineLimit(1)
-        Text(deck.status(id)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-      }
-      Spacer()
-      NetworkToggle(deck: deck, id: id).controlSize(.mini)
-    }.padding(.vertical, 4)
-  }
-}
-
-private struct DeviceRow: View {
-  let device: Endpoint
-  let ambiguous: Bool
-  var body: some View {
-    HStack(spacing: 8) {
-      StatusDot(color: device.online ? .green : .secondary)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(device.name).lineLimit(1)
-        if device.name != device.ip {
-          Text(device.ip).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-        }
-      }
-      Spacer()
-      if ambiguous {
-        Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-          .help("Another network has a device with this name. Use the full name.")
-          .accessibilityLabel("Duplicate name")
-      }
-    }
-    .padding(.vertical, 2).help(device.address)
-    .accessibilityElement(children: .combine).accessibilityValue(device.online ? "Online" : "Offline")
-    .contextMenu {
-      Button("Copy name") { copyToPasteboard(device.address) }
-      Button("Copy IP address") { copyToPasteboard(device.ip) }
-      Divider()
-      OpenActions(address: device.address)
-    }
-  }
-}
-
 private struct OpenActions: View {
   let address: String
   var body: some View {
@@ -241,8 +202,8 @@ private struct Card<Content: View>: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
       Text(title).font(.headline)
-      VStack(alignment: .leading, spacing: 12) { content }
-        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+      VStack(alignment: .leading, spacing: 10) { content }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
     }
@@ -264,10 +225,10 @@ private struct Page<Header: View, Content: View>: View {
   @ViewBuilder let content: Content
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 24) {
+      VStack(alignment: .leading, spacing: 18) {
         HStack { header }
         content
-      }.labeledContentStyle(SpreadRow()).padding(24).frame(maxWidth: 640, alignment: .leading)
+      }.labeledContentStyle(SpreadRow()).padding(20).frame(maxWidth: 640, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
@@ -295,13 +256,12 @@ private struct ExitNodeCard: View {
           }
         }
         if using, current?.online != true {
-          Text("This exit node is offline. Internet access may stop until it returns or you choose None.")
-            .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+          Warning(text: "This exit node is offline. Internet access may stop until it returns or you choose None.")
         }
         if using, let lan = deck.lanAccess {
           Toggle(isOn: Binding(get: { lan }, set: { deck.setLANAccess($0) })) {
             Text("Allow local network access").frame(maxWidth: .infinity, alignment: .leading)
-          }.toggleStyle(.switch)
+          }.toggleStyle(.switch).controlSize(.mini)
         }
       }.disabled(deck.changing)
     }
@@ -426,7 +386,7 @@ private struct NetworkPage: View {
           Text("Let apps on this Mac reach the private networks behind this tailnet")
             .font(.callout).foregroundStyle(.secondary)
         }.frame(maxWidth: .infinity, alignment: .leading)
-      }.toggleStyle(.switch)
+      }.toggleStyle(.switch).controlSize(.mini)
       Divider()
       if routes.isEmpty { Text("No private subnets advertised").foregroundStyle(.secondary) }
       ForEach(routes, id: \.self) { route in
@@ -472,11 +432,10 @@ private struct DevicePage: View {
               : device.managed ? "IPv6 address (use the full name instead)" : "IPv6 address", $0)
         }
         if blocked {
-          Text("Duplicate full name. TailDeck has disabled this route.").foregroundStyle(.orange)
+          Warning(text: "Duplicate full name. TailDeck has disabled this route.")
         }
         if let addressIssue {
-          Text(addressIssue + ". Use the full name instead of the IP address.")
-            .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+          Warning(text: addressIssue + ". Use the full name instead of the IP address.")
         }
       }
       if !blocked {
