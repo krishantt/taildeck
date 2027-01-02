@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 typealias ViewState<T> = SwiftUI.State<T>
 
@@ -210,7 +211,31 @@ enum MenuIcon {
 }
 let mainWindowID = "main"
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+  // Opens the window on a network.
+  var show: (UUID) -> Void = { _ in }
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    UNUserNotificationCenter.current().delegate = self
+  }
+  // macOS asks for permission the first time, and hides these while TailDeck is in front.
+  func notify(_ id: UUID, _ text: String) {
+    let content = UNMutableNotificationContent()
+    content.title = "TailDeck"
+    content.body = text
+    let center = UNUserNotificationCenter.current()
+    center.requestAuthorization(options: [.alert]) { granted, _ in
+      guard granted else { return }
+      // One per network: a newer message replaces the last.
+      center.add(UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil))
+    }
+  }
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+    withCompletionHandler done: @escaping () -> Void
+  ) {
+    if let id = UUID(uuidString: response.notification.request.identifier) { show(id) }
+    done()
+  }
   // Stay in the menu bar when macOS opens the app at login.
   func applicationDidFinishLaunching(_ notification: Notification) {
     let launch = NSAppleEventManager.shared().currentAppleEvent
@@ -220,6 +245,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     NSApp.windows.first { $0.identifier?.rawValue == mainWindowID }?.close()
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+// The menu bar icon is always on screen, so it also connects notifications.
+private struct MenuLabel: View {
+  @ObservedObject var deck: Deck
+  let delegate: AppDelegate
+  @Environment(\.openWindow) private var openWindow
+  var body: some View {
+    let on = deck.ready || deck.online
+    Image(systemName: MenuIcon.symbol).fontWeight(on ? .bold : .light)
+      .accessibilityLabel(on ? "TailDeck connected" : "TailDeck disconnected")
+      .onAppear {
+        deck.notify = delegate.notify
+        delegate.show = { id in
+          deck.selection = .network(id)
+          openWindow(id: mainWindowID)
+          NSApp.activate(ignoringOtherApps: true)
+        }
+      }
+  }
 }
 
 @main struct Taildeck: App {
@@ -239,13 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     MenuBarExtra {
       Panel(deck: deck).buttonStyle(DeckButtonStyle()).controlSize(.regular)
     } label: {
-      if deck.ready || deck.online {
-        Image(systemName: MenuIcon.symbol).fontWeight(.bold)
-          .accessibilityLabel("TailDeck connected")
-      } else {
-        Image(systemName: MenuIcon.symbol).fontWeight(.light).accessibilityLabel(
-          "TailDeck disconnected")
-      }
+      MenuLabel(deck: deck, delegate: delegate)
     }.menuBarExtraStyle(.window)
   }
 }

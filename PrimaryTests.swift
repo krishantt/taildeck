@@ -280,7 +280,9 @@ import Foundation
     precondition(added.connected && !added.healthy && added.peers.count == 1)
     // Reconnecting a saved profile never opens the browser by itself.
     var saved = ProfileLifecycle(customServer: false)
-    precondition(see(&saved, asking) == [] && saved.signInURL == page)
+    precondition(see(&saved, asking) == [.askToSignIn] && saved.signInURL == page)
+    precondition(see(&saved, asking) == [] && see(&saved, up) == [])
+    precondition(see(&saved, asking) == [.askToSignIn], "a later sign-out is announced again")
     // Only a chosen custom server may open another host.
     let other = URL(string: "https://headscale.example.com/a")!
     var official = ProfileLifecycle(customServer: false, opensBrowser: true)
@@ -304,7 +306,7 @@ import Foundation
       precondition(see(&expired, up, ended) == [] && expired.connected)
       precondition(see(&expired, waiting, ended) == [.logIn])
       precondition(expired.state.label == "Preparing sign-in…" && !expired.connected)
-      precondition(see(&expired, waiting) == [] && expired.offered(page) == nil)
+      precondition(see(&expired, waiting) == [] && expired.offered(page) == .askToSignIn)
       precondition(expired.signInURL == page)
       precondition(see(&expired, up, ended) == [] && expired.connected)
     }

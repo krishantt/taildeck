@@ -333,7 +333,7 @@ private struct NetworkPage: View {
         }
       }
       if let profile, let life, life.connected { subnets(profile, life.subnets) }
-      if let profile {
+      if profile != nil {
         HStack {
           Button("Rename…") { renaming = true }
           Button("Delete tailnet…", role: .destructive) { deleting = true }

@@ -27,6 +27,8 @@ import Foundation
     try leftover.run()
 
     deck = Deck()
+    var notices: [String] = []
+    deck.notify = { _, text in notices.append(text) }
     wait("resumes the network that was on") { connected(work) }
     precondition(!leftover.isRunning, "leftover daemon still running")
     precondition(deck.sessions[lab] == nil, "started a network that was off")
@@ -54,7 +56,14 @@ import Foundation
 
     deck.sessions[lab]!.daemon!.terminate()
     wait("gives up when a working daemon dies") { deck.sessions[lab] == nil }
-    precondition(deck.error.contains("tailnet-2") && connected(work))
+    precondition(deck.error.contains("lab.ts.net") && connected(work))
+    precondition(notices == [deck.error], "said nothing, or too much: \(notices)")
+    try report(
+      work, #"{"BackendState":"NeedsLogin","AuthURL":"https://login.tailscale.com/a/1"}"#)
+    wait("asks for a new sign-in when a key expires") { notices.count == 2 }
+    precondition(notices[1].contains("Sign in to work.ts.net") && deck.devices(work).isEmpty)
+    try report(work, network("work.ts.net", ["nas": "100.64.0.1"]))
+    wait("recovers after signing in") { connected(work) }
 
     // The official app signs in to the same network.
     let managed = deck.sessions[work]!.daemon!

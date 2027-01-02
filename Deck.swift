@@ -127,6 +127,8 @@ struct Endpoint: Hashable {
 }
 final class Deck: ObservableObject {
   @Published var selection: Selection?
+  // Tells the user about a network while the window may be closed.
+  var notify: (UUID, String) -> Void = { _, _ in }
   @Published var profiles =
     (try? JSONDecoder().decode(
       [Profile].self,
@@ -473,10 +475,12 @@ final class Deck: ObservableObject {
     switch action {
     case .logIn: logIn(profile, s)
     case .openPage(let page): NSWorkspace.shared.open(page)
+    case .askToSignIn: notify(profile.id, "Sign in to \(profile.title) to reconnect it.")
     case .relaunch: launch(profile, s, after: .success(()))
     case .giveUp:
       toggle(profile, false)
-      error = "Couldn’t start " + profile.name + ". Try connecting again."
+      error = profile.title + " stopped unexpectedly. Try connecting again."
+      notify(profile.id, error)
     }
   }
   private func logIn(_ profile: Profile, _ s: Session) {

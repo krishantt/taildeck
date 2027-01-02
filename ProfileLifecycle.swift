@@ -6,6 +6,7 @@ struct ProfileLifecycle {
   enum Action: Equatable {
     case logIn
     case openPage(URL)
+    case askToSignIn
     case relaunch
     case giveUp
   }
@@ -40,6 +41,8 @@ struct ProfileLifecycle {
   private(set) var subnets: [String] = []
   // True after the user adds a profile, until its sign-in page opens or login ends.
   private(set) var opensBrowser: Bool
+  // The user already knows about the current sign-in page.
+  private var asked = false
   private var launches = 0
   // The current login attempt succeeded, so a later sign-out needs a new one.
   private var loginServed = false
@@ -61,14 +64,16 @@ struct ProfileLifecycle {
   func daemonStopped(portTaken: Bool) -> Action {
     portTaken && health.lastSuccess == nil && launches < 3 ? .relaunch : .giveUp
   }
-  // Opens the sign-in page at most once per added profile.
+  // Opens the sign-in page at most once per added profile. Any other sign-in is
+  // announced once.
   mutating func offered(_ url: URL) -> Action? {
     switch state {
     case .connected, .dnsApproval, .invalidSuffix: return nil
     default: break
     }
     state = .signIn(url)
-    guard opensBrowser else { return nil }
+    defer { asked = true }
+    guard opensBrowser else { return asked ? nil : .askToSignIn }
     opensBrowser = false
     return customServer || url.host == "login.tailscale.com" ? .openPage(url) : nil
   }
@@ -97,6 +102,7 @@ struct ProfileLifecycle {
   private mutating func connect(_ status: TailscaleStatus, _ trusts: (String) -> Bool) {
     loginServed = true
     opensBrowser = false
+    asked = false
     guard let domain = DNSTrust.suffix(status.CurrentTailnet?.MagicDNSSuffix) else {
       state = .invalidSuffix
       return
