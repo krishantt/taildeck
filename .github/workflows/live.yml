@@ -1,0 +1,21 @@
+# Installs the real package on a throwaway Mac and connects it to private test networks.
+name: Live test
+on:
+  workflow_dispatch:
+  push:
+    branches: [live-test]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: ./build.sh && ./packaging/package.sh "$(cat VERSION)"
+      - run: ./scripts/live-test.sh
