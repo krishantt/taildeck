@@ -26,7 +26,7 @@ cat > "$app/Info.plist" <<PLIST
 PLIST
 go build -trimpath -ldflags="-s -w" -o "$out/np.com.krishant.taildeck.helper" ./helper
 go build -trimpath -ldflags="-s -w" -o "$app/MacOS/router" ./router
-swiftc -O -target "$(uname -m)-apple-macosx14.0" -parse-as-library Primary.swift DNSTrust.swift TailscaleClient.swift RoutePlan.swift ProfileLifecycle.swift DeviceCheck.swift Tunnel.swift MainWindow.swift Taildeck.swift -o "$app/MacOS/TailDeck"
+swiftc -O -target "$(uname -m)-apple-macosx14.0" -parse-as-library Primary.swift DNSTrust.swift TailscaleClient.swift RoutePlan.swift ProfileLifecycle.swift DeviceCheck.swift Tunnel.swift Deck.swift MainWindow.swift Taildeck.swift -o "$app/MacOS/TailDeck"
 python3 scripts/notices.py "$app/Resources/ThirdPartyNotices.txt" "$app/MacOS/"{router,tailscale,tailscaled} "$out/np.com.krishant.taildeck.helper"
 codesign --force --sign - "$out/np.com.krishant.taildeck.helper"
 codesign --force --sign - "$out/TailDeck.app"

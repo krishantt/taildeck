@@ -9,6 +9,7 @@ test: build
 	go test -race ./...
 	swiftc Primary.swift DNSTrust.swift TailscaleClient.swift RoutePlan.swift ProfileLifecycle.swift DeviceCheck.swift PrimaryTests.swift -o build/test-primary
 	build/test-primary
+	./scripts/test-deck.sh
 	./smoke.sh
 	./packaging/test.sh
 

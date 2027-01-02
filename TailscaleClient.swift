@@ -77,7 +77,8 @@ struct TailscaleClient: Hashable {
   let executable: URL
   let socket: String?
 
-  static let native = TailscaleClient(
+  // Tests point this at a stand-in.
+  static var native = TailscaleClient(
     executable: URL(fileURLWithPath: "/Applications/Tailscale.app/Contents/MacOS/Tailscale"),
     socket: nil)
   static func managed(_ socket: String) -> TailscaleClient {
